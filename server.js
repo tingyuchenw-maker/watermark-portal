@@ -315,6 +315,7 @@ app.get('/api/files', requireAuth, (req, res) => {
     fileType: f.fileType || 'excel',
     fileSize: f.fileSize || 0,
     category: f.category || '條件與階段',
+    fileMonth: f.fileMonth || '',
     allowedRoles: getFileAllowedRoles(f),
     uploadedAt: f.uploadedAt,
     uploadedBy: f.uploadedBy,
@@ -406,9 +407,12 @@ app.post('/api/upload', requireAdmin, handleUploadSingle('excelFile'), (req, res
       originalName = req.file.originalname;
     }
 
-    // 取得大分類 (條件與階段 或 實績表)、自訂標題與查看權限
+    // 取得大分類 (條件與階段 / 實績表 / 獎勵案)、所屬月份、自訂標題與查看權限
+    const VALID_CATEGORIES = ['條件與階段', '實績表', '獎勵案'];
     const rawCategory = (req.body && req.body.category ? req.body.category : '').trim();
-    const category = ['條件與階段', '實績表'].includes(rawCategory) ? rawCategory : '條件與階段';
+    const category = VALID_CATEGORIES.includes(rawCategory) ? rawCategory : '條件與階段';
+    const rawMonth = (req.body && req.body.fileMonth ? req.body.fileMonth : '').trim();
+    const fileMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(rawMonth) ? rawMonth : '';
     const customTitle = (req.body && req.body.customTitle ? req.body.customTitle : '').trim();
     const allowedRoles = parseAllowedRoles(req.body ? req.body.allowedRoles : null);
     const finalFileName = customTitle || originalName;
@@ -438,6 +442,7 @@ app.post('/api/upload', requireAdmin, handleUploadSingle('excelFile'), (req, res
         pdfFileName: pdfFileName,
         fileSize: req.file.size,
         category: category,
+        fileMonth: fileMonth,
         allowedRoles: allowedRoles,
         uploadedAt: new Date().toISOString(),
         uploadedBy: req.currentUser.displayName || req.currentUser.username,
@@ -488,6 +493,7 @@ app.post('/api/upload', requireAdmin, handleUploadSingle('excelFile'), (req, res
       fileType: 'excel',
       fileSize: req.file.size,
       category: category,
+      fileMonth: fileMonth,
       allowedRoles: allowedRoles,
       uploadedAt: new Date().toISOString(),
       uploadedBy: req.currentUser.displayName || req.currentUser.username,

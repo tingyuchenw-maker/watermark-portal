@@ -55,7 +55,7 @@ function generateWatermarkCanvas(user, ip) {
   ctx.textAlign = 'center';
 
   const line1 = `${user.displayName || user.username} (${user.username})`;
-  const line2 = `IP: ${ip} | ${timeString}`;
+  const line2 = timeString;
   const line3 = '機密資料 嚴禁截圖與外洩';
 
   ctx.fillText(line1, 0, -12);
@@ -227,6 +227,7 @@ function showApp() {
   loadAvailableFiles();
 
   if (roleKey === 'admin') {
+    initUploadMonthDefault();
     loadUsersList();
     loadAdminFileList();
   }
@@ -528,59 +529,150 @@ if (fileSelector) {
   });
 }
 
-// 切換大類別標籤 (全部檔案 / 條件與階段 / 實績表)
+// 大分類與月份篩選輔助函式
+const CATEGORY_META = {
+  '條件與階段': {
+    activeClass: 'bg-emerald-600 text-white',
+    badgeClass: 'bg-emerald-100 text-emerald-800',
+    tag: '【條件與階段】',
+  },
+  '實績表': {
+    activeClass: 'bg-amber-600 text-white',
+    badgeClass: 'bg-amber-100 text-amber-800',
+    tag: '【實績表】',
+  },
+  '獎勵案': {
+    activeClass: 'bg-purple-600 text-white',
+    badgeClass: 'bg-purple-100 text-purple-800',
+    tag: '【獎勵案】',
+  },
+};
+
+function getCategoryMeta(cat) {
+  return CATEGORY_META[cat] || CATEGORY_META['條件與階段'];
+}
+
+function getCurrentYearMonth() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function formatMonthLabel(ym) {
+  if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return '';
+  const [y, m] = ym.split('-');
+  return `${y}年${m}月`;
+}
+
+let currentMonth = 'all';
+
+function initUploadMonthDefault() {
+  const uploadMonthInput = document.getElementById('upload-month');
+  if (uploadMonthInput && !uploadMonthInput.value) {
+    uploadMonthInput.value = getCurrentYearMonth();
+  }
+}
+
+const btnClearUploadMonth = document.getElementById('btn-clear-upload-month');
+if (btnClearUploadMonth) {
+  btnClearUploadMonth.addEventListener('click', () => {
+    const uploadMonthInput = document.getElementById('upload-month');
+    if (uploadMonthInput) uploadMonthInput.value = '';
+  });
+}
+
+const monthFilter = document.getElementById('month-filter');
+if (monthFilter) {
+  monthFilter.addEventListener('change', (e) => {
+    currentMonth = e.target.value || 'all';
+    renderFileSelector();
+  });
+}
+
+function renderMonthFilterOptions() {
+  const select = document.getElementById('month-filter');
+  if (!select) return;
+
+  const months = Array.from(
+    new Set(allFilesList.map((f) => f.fileMonth).filter((m) => m && /^\d{4}-\d{2}$/.test(m)))
+  ).sort((a, b) => b.localeCompare(a));
+
+  if (currentMonth !== 'all' && !months.includes(currentMonth)) {
+    currentMonth = 'all';
+  }
+
+  let html = '<option value="all">全部月份</option>';
+  months.forEach((m) => {
+    html += `<option value="${escapeHtml(m)}">${escapeHtml(formatMonthLabel(m))}</option>`;
+  });
+  select.innerHTML = html;
+  select.value = currentMonth;
+}
+
+// 切換大類別標籤 (全部檔案 / 條件與階段 / 實績表 / 獎勵案)
 window.switchCategory = function (cat, preferredFileId = null) {
   currentCategory = cat;
 
   const tabAll = document.getElementById('tab-cat-all');
   const tabConditions = document.getElementById('tab-cat-conditions');
   const tabPerformance = document.getElementById('tab-cat-performance');
+  const tabRewards = document.getElementById('tab-cat-rewards');
 
   const defaultBtnClass = 'px-3.5 py-1.5 rounded-xl text-xs font-bold transition bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200';
   if (tabAll) tabAll.className = defaultBtnClass;
   if (tabConditions) tabConditions.className = defaultBtnClass;
   if (tabPerformance) tabPerformance.className = defaultBtnClass;
+  if (tabRewards) tabRewards.className = defaultBtnClass;
 
   if (cat === 'all' && tabAll) {
     tabAll.className = 'px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm bg-indigo-600 text-white';
   } else if (cat === '條件與階段' && tabConditions) {
-    tabConditions.className = 'px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm bg-emerald-600 text-white';
+    tabConditions.className = `px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm ${getCategoryMeta('條件與階段').activeClass}`;
   } else if (cat === '實績表' && tabPerformance) {
-    tabPerformance.className = 'px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm bg-amber-600 text-white';
+    tabPerformance.className = `px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm ${getCategoryMeta('實績表').activeClass}`;
+  } else if (cat === '獎勵案' && tabRewards) {
+    tabRewards.className = `px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm ${getCategoryMeta('獎勵案').activeClass}`;
   }
 
   renderFileSelector(preferredFileId);
 };
 
-// 依據目前選定之大類別過濾並渲染前台檔案下拉選單
+// 依據目前選定之大類別與月份過濾並渲染前台檔案下拉選單
 function renderFileSelector(preferredFileId = null) {
   const selector = document.getElementById('file-selector');
   if (!selector) return;
 
-  const visibleFiles = currentCategory === 'all'
-    ? allFilesList
-    : allFilesList.filter((f) => (f.category || '條件與階段') === currentCategory);
+  const visibleFiles = allFilesList.filter((f) => {
+    const matchCat = currentCategory === 'all' || (f.category || '條件與階段') === currentCategory;
+    const matchMonth = currentMonth === 'all' || (f.fileMonth || '') === currentMonth;
+    return matchCat && matchMonth;
+  });
 
   if (visibleFiles.length === 0) {
     showExcelViewMode();
-    selector.innerHTML = `<option value="">(「${currentCategory === 'all' ? '全部' : currentCategory}」尚無任何檔案)</option>`;
-    document.getElementById('table-filename').textContent = `尚無「${currentCategory === 'all' ? '任何' : currentCategory}」檔案`;
+    const filterDesc = [
+      currentCategory === 'all' ? '全部' : currentCategory,
+      currentMonth === 'all' ? '' : formatMonthLabel(currentMonth),
+    ].filter(Boolean).join(' / ');
+    selector.innerHTML = `<option value="">(「${filterDesc}」尚無任何檔案)</option>`;
+    document.getElementById('table-filename').textContent = `尚無「${filterDesc}」檔案`;
     document.getElementById('table-total-badge').textContent = '0 筆資料';
     const catTag = document.getElementById('table-category-tag');
     if (catTag) catTag.classList.add('hidden');
+    const monthTag = document.getElementById('table-month-tag');
+    if (monthTag) monthTag.classList.add('hidden');
     document.getElementById('table-meta-info').textContent = '請至「上傳與後台」上傳該分類之 Excel 或 PDF 檔案';
     document.getElementById('table-body').innerHTML = `
-      <tr><td colspan="10" class="py-12 text-center text-slate-400">目前「${escapeHtml(currentCategory)}」分類尚無發布檔案</td></tr>
+      <tr><td colspan="10" class="py-12 text-center text-slate-400">目前「${escapeHtml(filterDesc)}」篩選條件下尚無發布檔案</td></tr>
     `;
     return;
   }
 
   let optionsHtml = '';
   visibleFiles.forEach((file) => {
-    const isPerf = file.category === '實績表';
-    const tag = isPerf ? '【實績表】' : '【條件與階段】';
+    const catMeta = getCategoryMeta(file.category || '條件與階段');
+    const monthPrefix = file.fileMonth ? `[${file.fileMonth}] ` : '';
     const labelSuffix = file.fileType === 'pdf' ? '[PDF]' : `(${file.totalRows} 筆)`;
-    optionsHtml += `<option value="${escapeHtml(file.id)}">${tag} ${escapeHtml(file.fileName)} ${labelSuffix}</option>`;
+    optionsHtml += `<option value="${escapeHtml(file.id)}">${catMeta.tag} ${monthPrefix}${escapeHtml(file.fileName)} ${labelSuffix}</option>`;
   });
   selector.innerHTML = optionsHtml;
 
@@ -599,6 +691,7 @@ async function loadAvailableFiles(preferredFileId = null) {
     const res = await authFetch('/api/files');
     const data = await res.json();
     allFilesList = data.files || [];
+    renderMonthFilterOptions();
     renderFileSelector(preferredFileId);
   } catch (err) {
     console.error('Load available files failed:', err);
@@ -653,11 +746,20 @@ function renderTableMeta() {
 
   const catTag = document.getElementById('table-category-tag');
   if (catTag) {
-    const isPerf = fullTableData.category === '實績表';
-    catTag.textContent = fullTableData.category || '條件與階段';
-    catTag.className = `px-2 py-0.5 text-[11px] rounded-full font-bold ${
-      isPerf ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'
-    }`;
+    const catName = fullTableData.category || '條件與階段';
+    const catMeta = getCategoryMeta(catName);
+    catTag.textContent = catName;
+    catTag.className = `px-2 py-0.5 text-[11px] rounded-full font-bold ${catMeta.badgeClass}`;
+  }
+
+  const monthTag = document.getElementById('table-month-tag');
+  if (monthTag) {
+    if (fullTableData.fileMonth) {
+      monthTag.textContent = formatMonthLabel(fullTableData.fileMonth);
+      monthTag.classList.remove('hidden');
+    } else {
+      monthTag.classList.add('hidden');
+    }
   }
 
   const uploadDate = new Date(fullTableData.uploadedAt).toLocaleString('zh-TW');
@@ -1125,6 +1227,7 @@ uploadForm.addEventListener('submit', async (e) => {
   if (!fileInput.files || !fileInput.files[0]) return;
 
   const categoryRadio = document.querySelector('input[name="upload-category"]:checked');
+  const uploadMonthInput = document.getElementById('upload-month');
   const customTitleInput = document.getElementById('upload-custom-title');
   const roleCheckboxes = document.querySelectorAll('input[name="upload-allowed-roles"]:checked');
   const allowedRoles = Array.from(roleCheckboxes).map((cb) => cb.value);
@@ -1135,6 +1238,7 @@ uploadForm.addEventListener('submit', async (e) => {
   const formData = new FormData();
   formData.append('excelFile', fileInput.files[0]);
   formData.append('category', categoryRadio ? categoryRadio.value : '條件與階段');
+  formData.append('fileMonth', uploadMonthInput ? uploadMonthInput.value.trim() : '');
   formData.append('customTitle', customTitleInput ? customTitleInput.value.trim() : '');
   formData.append('allowedRoles', JSON.stringify(allowedRoles));
 
@@ -1164,12 +1268,14 @@ uploadForm.addEventListener('submit', async (e) => {
       if (result.file && result.file.category) {
         currentCategory = result.file.category;
       }
+      currentMonth = result.file && result.file.fileMonth ? result.file.fileMonth : 'all';
 
       // 先切換至資料檢視頁讓 PDF 容器取得正確寬度，再刷新清單並載入新檔案
       navBtnData.click();
       const listRes = await authFetch('/api/files');
       const listData = await listRes.json();
       allFilesList = listData.files || [];
+      renderMonthFilterOptions();
       window.switchCategory(currentCategory, newFileId);
       await loadAdminFileList();
     } else {
@@ -1196,7 +1302,7 @@ async function loadAdminFileList() {
 
     if (!data.files || data.files.length === 0) {
       if (countBadge) countBadge.textContent = '共 0 個檔案';
-      if (tbody) tbody.innerHTML = '<tr><td colspan="8" class="py-6 text-center text-slate-400">目前尚無已上傳的檔案</td></tr>';
+      if (tbody) tbody.innerHTML = '<tr><td colspan="9" class="py-6 text-center text-slate-400">目前尚無已上傳的檔案</td></tr>';
       return;
     }
 
@@ -1205,11 +1311,13 @@ async function loadAdminFileList() {
     let html = '';
     data.files.forEach((f) => {
       const uploadDate = new Date(f.uploadedAt).toLocaleString('zh-TW');
-      const isPerf = f.category === '實績表';
+      const catName = f.category || '條件與階段';
+      const catMeta = getCategoryMeta(catName);
       const isPdf = f.fileType === 'pdf';
-      const catBadge = isPerf
-        ? '<span class="px-2 py-0.5 rounded text-[11px] font-bold bg-amber-100 text-amber-800">實績表</span>'
-        : '<span class="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-100 text-emerald-800">條件與階段</span>';
+      const catBadge = `<span class="px-2 py-0.5 rounded text-[11px] font-bold ${catMeta.badgeClass}">${escapeHtml(catName)}</span>`;
+      const monthBadge = f.fileMonth
+        ? `<span class="px-2 py-0.5 rounded text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200 whitespace-nowrap">${escapeHtml(formatMonthLabel(f.fileMonth))}</span>`
+        : '<span class="text-xs text-slate-300">—</span>';
       const fileIcon = isPdf
         ? '<i class="ph ph-file-pdf text-rose-600 text-lg shrink-0"></i>'
         : '<i class="ph ph-file-xls text-emerald-600 text-lg shrink-0"></i>';
@@ -1233,7 +1341,8 @@ async function loadAdminFileList() {
               <span class="truncate max-w-xs" title="${escapeHtml(f.fileName)}">${escapeHtml(f.fileName)}</span>
             </div>
           </td>
-          <td class="py-3 px-4">${catBadge}</td>
+          <td class="py-3 px-4 whitespace-nowrap">${catBadge}</td>
+          <td class="py-3 px-4 whitespace-nowrap">${monthBadge}</td>
           <td class="py-3 px-4 whitespace-nowrap space-x-1">${permBadgesHtml}</td>
           <td class="py-3 px-4 text-xs text-slate-500">${escapeHtml(f.sheetName || (isPdf ? 'PDF 文件' : 'Sheet1'))}</td>
           <td class="py-3 px-4">${countBadgeHtml}</td>
@@ -1255,8 +1364,19 @@ async function loadAdminFileList() {
 window.viewFileFromAdmin = async function(fileId) {
   navBtnData.click();
   const target = allFilesList.find((f) => f.id === fileId);
+  let needSwitch = false;
   if (target && currentCategory !== 'all' && (target.category || '條件與階段') !== currentCategory) {
-    window.switchCategory('all', fileId);
+    currentCategory = 'all';
+    needSwitch = true;
+  }
+  if (target && currentMonth !== 'all' && (target.fileMonth || '') !== currentMonth) {
+    currentMonth = 'all';
+    const monthSelect = document.getElementById('month-filter');
+    if (monthSelect) monthSelect.value = 'all';
+    needSwitch = true;
+  }
+  if (needSwitch) {
+    window.switchCategory(currentCategory, fileId);
     return;
   }
   const selector = document.getElementById('file-selector');

@@ -45,6 +45,15 @@ input, select, textarea {
   background: #94a3b8;
 }
 
+/* PDF 頁面防拖曳與防選取 */
+#pdf-pages-viewer,
+.pdf-page-canvas {
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 /* ================== 列印防護 (Print Media CSS) ================== */
 /* 就算使用者按 Ctrl+P 或列印成 PDF，浮水印也必須強制蓋在所有紙張頁面上 */
 @media print {
@@ -59,6 +68,25 @@ input, select, textarea {
     opacity: 0.25 !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+
+  #pdf-pages-viewer {
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+  }
+
+  .pdf-page-card {
+    box-shadow: none !important;
+    border: none !important;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .pdf-page-canvas {
+    max-width: 100% !important;
+    height: auto !important;
   }
 
   header, #admin-nav, #btn-logout, #upload-form, #modal-create-user, .no-print {

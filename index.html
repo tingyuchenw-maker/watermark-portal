@@ -8,9 +8,12 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Phosphor Icons -->
   <script src="https://unpkg.com/@phosphor-icons/web"></script>
+  <!-- PDF.js (將 PDF 繪製為 Canvas 並直接壓印動態身分浮水印) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen flex flex-col font-sans select-none">
+
   <!-- ==================== 登入區塊 (Login Modal/Page) ==================== -->
   <div id="login-container" class="flex-1 flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl shadow-xl w-full max-w-md p-8 border border-slate-200">
@@ -21,7 +24,9 @@
         <h1 class="text-2xl font-bold text-slate-800">內部機密資料檢視系統</h1>
         <p class="text-sm text-slate-500 mt-1">請登入以存取授權資料，全站啟用動態身分浮水印</p>
       </div>
+
       <div id="login-alert" class="hidden mb-4 p-3 rounded-lg text-sm bg-rose-50 text-rose-700 border border-rose-200"></div>
+
       <form id="login-form" class="space-y-4">
         <div>
           <label class="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">員工帳號 / 帳號</label>
@@ -31,6 +36,7 @@
               class="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm">
           </div>
         </div>
+
         <div>
           <label class="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">登入密碼</label>
           <div class="relative">
@@ -39,20 +45,23 @@
               class="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm">
           </div>
         </div>
+
         <button type="submit" id="btn-login-submit"
           class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-2.5 rounded-xl shadow-md transition duration-150 flex items-center justify-center gap-2">
           <span>安全登入</span>
           <i class="ph ph-arrow-right font-bold"></i>
         </button>
       </form>
+
       <div class="mt-6 pt-4 border-t border-slate-100 text-xs text-slate-400 text-center">
-     預設測試帳號：<br>
+        預設測試帳號：<br>
         管理員：<span class="font-mono text-slate-600">admin</span> / <span class="font-mono text-slate-600">admin123</span><br>
         一般員工：<span class="font-mono text-slate-600">employee01</span> / <span class="font-mono text-slate-600">pass123</span>
       </div>
     </div>
   </div>
- <!-- ==================== 登入後主畫面 (App Dashboard) ==================== -->
+
+  <!-- ==================== 登入後主畫面 (App Dashboard) ==================== -->
   <div id="app-container" class="hidden flex-1 flex flex-col min-h-screen">
     
     <!-- 頂端導航列 -->
@@ -71,6 +80,7 @@
             </div>
           </div>
         </div>
+
         <!-- 導航功能按鈕與個人資訊 -->
         <div class="flex items-center gap-4">
           <!-- 管理員專用分頁按鈕 -->
@@ -82,8 +92,8 @@
               <i class="ph ph-gear inline mr-1"></i>上傳與後台
             </button>
           </div>
-     
-         <!-- 使用者資訊標籤 -->
+
+          <!-- 使用者資訊標籤 -->
           <div class="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
             <i class="ph ph-user-circle text-lg text-slate-500"></i>
             <div>
@@ -91,6 +101,7 @@
               <span id="user-role-badge" class="ml-1 px-1.5 py-0.5 rounded text-[10px] bg-slate-200 text-slate-700 font-semibold uppercase"></span>
             </div>
           </div>
+
           <!-- 登出按鈕 -->
           <button id="btn-logout" class="text-slate-500 hover:text-rose-600 p-2 rounded-xl hover:bg-slate-100 transition" title="登出">
             <i class="ph ph-sign-out text-xl"></i>
@@ -98,11 +109,13 @@
         </div>
       </div>
     </header>
+
     <!-- 主要內容區 -->
     <main class="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+
       <!-- ==================== 1. 資料檢視視圖 (Data View) ==================== -->
       <section id="section-data-view" class="space-y-5">
-       
+        
         <!-- 大分類切換標籤 (需求 1: 條件與階段、實績表) -->
         <div class="flex flex-wrap items-center justify-between gap-3 bg-white p-3 sm:px-5 rounded-2xl border border-slate-200 shadow-sm">
           <div class="flex items-center gap-2">
@@ -120,7 +133,517 @@
               <i class="ph ph-chart-line-up inline mr-1 text-sm text-amber-600"></i>實績表
             </button>
           </div>
+
           <div id="category-badge-display" class="hidden text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-600">
             當前類別: 全部
           </div>
         </div>
+
+        <!-- 表格資訊列與檔案切換選單 -->
+        <div class="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div class="flex flex-col sm:flex-row sm:items-center gap-4">
+            <!-- 檔案切換下拉選單 (前台選擇查看檔案) -->
+            <div class="min-w-[260px]">
+              <label class="block text-[11px] font-bold uppercase text-slate-400 mb-1 flex items-center gap-1">
+                <i class="ph ph-folders text-sm text-indigo-600"></i>
+                <span>選擇要檢視的檔案</span>
+              </label>
+              <div class="relative">
+                <select id="file-selector"
+                  class="w-full appearance-none bg-slate-50 border border-slate-300 hover:border-indigo-500 text-slate-800 text-sm font-semibold rounded-xl pl-3 pr-8 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition cursor-pointer">
+                  <option value="">載入檔案列表中...</option>
+                </select>
+                <i class="ph ph-caret-down absolute right-3 top-2.5 text-slate-400 pointer-events-none text-base"></i>
+              </div>
+            </div>
+
+            <!-- 當前檔案資訊 -->
+            <div class="border-t sm:border-t-0 sm:border-l border-slate-200 pt-2 sm:pt-0 sm:pl-4">
+              <div class="flex items-center gap-2">
+                <h2 id="table-filename" class="text-base font-bold text-slate-800 truncate max-w-sm">尚未選擇檔案</h2>
+                <span id="table-category-tag" class="hidden px-2 py-0.5 text-[11px] rounded-full font-bold"></span>
+                <span id="table-total-badge" class="px-2 py-0.5 text-xs rounded-full bg-indigo-50 text-indigo-700 font-medium">0 筆資料</span>
+              </div>
+              <p id="table-meta-info" class="text-xs text-slate-400 mt-0.5">更新時間: -- | 負責人: --</p>
+            </div>
+          </div>
+
+          <!-- 搜尋與篩選器 -->
+          <div class="flex items-center gap-3" id="search-bar-container">
+            <div class="relative w-full sm:w-64">
+              <i class="ph ph-magnifying-glass absolute left-3 top-2.5 text-slate-400 text-base"></i>
+              <input type="text" id="search-input" placeholder="在當前表格中搜尋..."
+                class="w-full pl-9 pr-4 py-2 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+            </div>
+          </div>
+        </div>
+
+        <!-- 排序與欄位篩選狀態列 -->
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 px-1" id="table-hint-bar">
+          <div class="flex items-center gap-1.5">
+            <i class="ph ph-funnel text-indigo-600 text-sm"></i>
+            <span>點擊欄位旁的 <strong>▼ 圖示</strong> 可進行 <strong>Excel 樣式值篩選</strong>，點標題可切換排序</span>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <!-- 篩選狀態膠囊 -->
+            <div id="filter-status-pill" class="hidden items-center gap-1.5 bg-emerald-50 text-emerald-800 px-2.5 py-1 rounded-lg border border-emerald-200 font-medium">
+              <i class="ph ph-funnel text-sm text-emerald-600 font-bold"></i>
+              <span id="filter-pill-text">已套用篩選</span>
+              <button onclick="clearAllFilters()" class="ml-1 text-emerald-600 hover:text-emerald-900 transition" title="清除所有欄位篩選">
+                <i class="ph ph-x-circle text-base"></i>
+              </button>
+            </div>
+
+            <!-- 排序狀態膠囊 -->
+            <div id="sort-status-pill" class="hidden items-center gap-1.5 bg-indigo-50 text-indigo-700 px-2.5 py-1 rounded-lg border border-indigo-200 font-medium">
+              <i class="ph ph-sort-ascending text-sm" id="sort-pill-icon"></i>
+              <span id="sort-pill-text">正在排序</span>
+              <button onclick="resetSort()" class="ml-1 text-indigo-400 hover:text-indigo-800 transition" title="清除排序回到原始順序">
+                <i class="ph ph-x-circle text-base"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 數據表格本體 -->
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden relative" id="excel-table-container">
+          <div class="overflow-x-auto min-h-[350px]">
+            <table class="w-full text-left text-sm border-collapse" id="data-table">
+              <thead class="bg-slate-50 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-600" id="table-head">
+                <tr>
+                  <th class="py-3.5 px-4 text-center w-14">#</th>
+                  <th class="py-3.5 px-4">載入中...</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100 text-slate-700" id="table-body">
+                <tr>
+                  <td colspan="10" class="py-12 text-center text-slate-400">
+                    <i class="ph ph-spinner animate-spin text-2xl mb-2"></i>
+                    <div>載入資料中...</div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- 分頁控制列 -->
+          <div class="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
+            <div id="pagination-info">顯示第 0 至 0 筆，共 0 筆</div>
+            <div class="flex items-center gap-2">
+              <button id="btn-prev-page" class="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-white disabled:opacity-40 disabled:hover:bg-transparent font-medium transition">
+                上一頁
+              </button>
+              <span id="page-indicator" class="font-bold text-slate-700 px-2">1 / 1</span>
+              <button id="btn-next-page" class="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-white disabled:opacity-40 disabled:hover:bg-transparent font-medium transition">
+                下一頁
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- PDF 文件檢視區塊 (以 PDF.js 繪製為 Canvas，並在每頁內嵌動態身分浮水印) -->
+        <div id="pdf-doc-container" class="hidden bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden relative">
+          <div class="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3 bg-rose-50 border-b border-rose-100">
+            <div class="flex items-center gap-2">
+              <i class="ph ph-file-pdf text-xl text-rose-600"></i>
+              <span class="text-sm font-bold text-rose-800">PDF 文件預覽</span>
+              <span class="text-xs text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full font-medium">雙重浮水印保護中</span>
+              <span id="pdf-page-count-badge" class="text-xs text-slate-600 bg-white border border-rose-200 px-2 py-0.5 rounded-full font-medium">共 0 頁</span>
+            </div>
+
+            <!-- PDF 檢視縮放控制列 (不提供下載/列印按鈕) -->
+            <div class="flex items-center gap-1.5 text-xs">
+              <button type="button" id="btn-pdf-zoom-out" title="縮小"
+                class="px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 transition">
+                <i class="ph ph-minus font-bold"></i>
+              </button>
+              <span id="pdf-zoom-label" class="min-w-[46px] text-center font-mono font-semibold text-slate-700">100%</span>
+              <button type="button" id="btn-pdf-zoom-in" title="放大"
+                class="px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 transition">
+                <i class="ph ph-plus font-bold"></i>
+              </button>
+              <button type="button" id="btn-pdf-zoom-fit" title="符合寬度"
+                class="ml-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 font-medium transition">
+                符合寬度
+              </button>
+            </div>
+          </div>
+
+          <!-- 狀態提示 (載入中或錯誤訊息) -->
+          <div id="pdf-status-box" class="hidden py-14 px-6 text-center text-slate-500 text-sm"></div>
+
+          <!-- PDF 頁面 Canvas 渲染容器 -->
+          <div id="pdf-pages-viewer" class="bg-slate-200/80 p-4 sm:p-6 overflow-auto max-h-[78vh] flex flex-col items-center gap-5 select-none">
+            <!-- 每一頁 PDF 會動態渲染成帶有浮水印的 Canvas -->
+          </div>
+        </div>
+
+        <!-- 機密警語提示 -->
+        <div class="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-start gap-3 text-xs text-amber-800">
+          <i class="ph ph-warning-circle text-lg text-amber-600 shrink-0 mt-0.5"></i>
+          <div>
+            <strong class="font-semibold">資安提示：</strong> 本頁面已套用動態追蹤浮水印，包含您的<strong>個人帳號、姓名、連線 IP 與訪問時間戳記</strong>。任何未授權之螢幕截圖、轉載或相機拍照散布均可精確追蹤來源責任，請妥善保管業務機密資料。
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 2. 管理員管理後台視圖 (Admin View) ==================== -->
+      <section id="section-admin-view" class="hidden space-y-6">
+        
+        <!-- 上傳 Excel / PDF 區塊 -->
+        <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+          <div class="flex items-center gap-3 mb-4">
+            <div class="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+              <i class="ph ph-file-arrow-up text-2xl"></i>
+            </div>
+            <div>
+              <h2 class="text-lg font-bold text-slate-800">上傳 / 更新 Excel 表格或 PDF 文件</h2>
+              <p class="text-xs text-slate-500">支援 .xlsx, .xls, .csv 或 .pdf 格式，系統將自動套用動態身分浮水印並發布至前台</p>
+            </div>
+          </div>
+
+          <form id="upload-form" class="space-y-4">
+            
+            <!-- 類別與自訂名稱設定 -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 uppercase mb-2 flex items-center gap-1.5">
+                  <i class="ph ph-tag text-indigo-600 text-sm"></i>
+                  <span>1. 選擇檔案所屬大類別 *</span>
+                </label>
+                <div class="grid grid-cols-2 gap-2">
+                  <label class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-300 hover:border-emerald-500 cursor-pointer bg-white transition has-[:checked]:border-emerald-600 has-[:checked]:bg-emerald-50/40">
+                    <input type="radio" name="upload-category" value="條件與階段" checked class="text-emerald-600 focus:ring-emerald-500">
+                    <div>
+                      <span class="text-xs font-bold text-slate-800 block">條件與階段</span>
+                      <span class="text-[10px] text-slate-400">各階段規則與加碼條件</span>
+                    </div>
+                  </label>
+                  <label class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-300 hover:border-amber-500 cursor-pointer bg-white transition has-[:checked]:border-amber-600 has-[:checked]:bg-amber-50/40">
+                    <input type="radio" name="upload-category" value="實績表" class="text-amber-600 focus:ring-amber-500">
+                    <div>
+                      <span class="text-xs font-bold text-slate-800 block">實績表</span>
+                      <span class="text-[10px] text-slate-400">業績達成率與人員進度</span>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <div>
+                <label class="block text-xs font-bold text-slate-700 uppercase mb-2 flex items-center gap-1.5">
+                  <i class="ph ph-textbox text-indigo-600 text-sm"></i>
+                  <span>2. 表格顯示名稱 (選填，可預防特殊檔名亂碼)</span>
+                </label>
+                <input type="text" id="upload-custom-title" placeholder="例如: 11510-11冬季豪禮爭霸賽 (留空則使用檔名)"
+                  class="w-full px-3 py-2.5 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white">
+                <p class="text-[10px] text-slate-400 mt-1">若檔案名稱較長或包含特殊符號，可在此直接自訂前台顯示的漂亮中文名稱。</p>
+              </div>
+            </div>
+
+            <!-- 標準範本下載提示 -->
+            <div class="flex flex-wrap items-center justify-between gap-3 p-3 bg-indigo-50/60 rounded-xl border border-indigo-100 text-xs">
+              <div class="flex items-center gap-2 text-indigo-900 font-medium">
+                <i class="ph ph-file-arrow-down text-lg text-indigo-600"></i>
+                <span>需要標準格式？可直接下載官方範本填入後上傳：</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <a href="/api/template/conditions" download class="px-2.5 py-1.5 rounded-lg bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-semibold transition flex items-center gap-1 shadow-sm text-xs">
+                  <i class="ph ph-download-simple"></i>下載「條件與階段」範本
+                </a>
+                <a href="/api/template/performance" download class="px-2.5 py-1.5 rounded-lg bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-semibold transition flex items-center gap-1 shadow-sm text-xs">
+                  <i class="ph ph-download-simple"></i>下載「實績表」範本
+                </a>
+              </div>
+            </div>
+
+            <!-- 檔案拖曳區 -->
+            <div id="dropzone" class="border-2 border-dashed border-slate-300 hover:border-indigo-500 bg-slate-50 hover:bg-indigo-50/30 rounded-2xl p-8 text-center cursor-pointer transition">
+              <input type="file" id="file-input" accept=".xlsx,.xls,.csv,.pdf" class="hidden">
+              <div class="flex justify-center gap-4 mb-2">
+                <i class="ph ph-microsoft-excel-logo text-4xl text-emerald-600"></i>
+                <i class="ph ph-file-pdf text-4xl text-rose-600"></i>
+              </div>
+              <p class="font-medium text-slate-700 text-sm">點擊選擇檔案，或直接將 Excel / PDF 檔案拖曳至此處</p>
+              <p class="text-xs text-slate-400 mt-1" id="file-chosen-text">尚未選擇任何檔案 (支援 .xlsx .xls .csv .pdf，限制 25MB 以內)</p>
+            </div>
+
+            <div class="flex justify-end">
+              <button type="submit" id="btn-upload-submit" disabled
+                class="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-medium px-5 py-2.5 rounded-xl shadow transition flex items-center gap-2">
+                <i class="ph ph-cloud-arrow-up text-base"></i>
+                <span>立即解析並套用資料</span>
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- 已上傳檔案管理區塊 (檔案管理頁面) -->
+        <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                <i class="ph ph-folder-open text-2xl"></i>
+              </div>
+              <div>
+                <h2 class="text-lg font-bold text-slate-800">已上傳檔案管理清單</h2>
+                <p class="text-xs text-slate-500">管理所有上傳的 Excel 表格與 PDF 文件，可切換所屬類別預覽或刪除過期檔案</p>
+              </div>
+            </div>
+
+            <span id="admin-file-count" class="px-3 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 self-start">
+              共 0 個檔案
+            </span>
+          </div>
+
+          <!-- 檔案列表表格 -->
+          <div class="overflow-x-auto border border-slate-200 rounded-xl">
+            <table class="w-full text-left text-sm border-collapse">
+              <thead class="bg-slate-50 text-xs font-semibold uppercase text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th class="py-3 px-4">檔案名稱</th>
+                  <th class="py-3 px-4">所屬分類</th>
+                  <th class="py-3 px-4">工作表名稱</th>
+                  <th class="py-3 px-4">資料筆數</th>
+                  <th class="py-3 px-4">上傳人員</th>
+                  <th class="py-3 px-4">上傳時間</th>
+                  <th class="py-3 px-4 text-center">操作</th>
+                </tr>
+              </thead>
+              <tbody id="admin-files-table-body" class="divide-y divide-slate-100 text-slate-700">
+                <!-- 動態注入檔案清單 -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 員工帳號管理區塊 -->
+        <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                <i class="ph ph-users-three text-2xl"></i>
+              </div>
+              <div>
+                <h2 class="text-lg font-bold text-slate-800">員工存取帳號管理</h2>
+                <p class="text-xs text-slate-500">建立可登入此系統查閱資料的員工帳號，浮水印將精確顯示該員工的身分</p>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 self-start">
+              <a href="/api/template/users" download
+                class="bg-white hover:bg-slate-50 text-indigo-700 border border-indigo-200 text-xs font-semibold px-3 py-2 rounded-xl shadow-sm transition flex items-center gap-1.5"
+                title="下載包含標準表頭與範例的 Excel 範本">
+                <i class="ph ph-download-simple text-sm"></i>
+                <span>下載帳號範本</span>
+              </a>
+
+              <button type="button" id="btn-open-import-users"
+                class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow transition flex items-center gap-1.5">
+                <i class="ph ph-file-arrow-up text-sm"></i>
+                <span>表格批次匯入</span>
+              </button>
+
+              <button id="btn-open-create-user" class="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow transition flex items-center gap-1.5">
+                <i class="ph ph-user-plus text-sm"></i>
+                <span>單筆新增</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 使用者列表表格 -->
+          <div class="overflow-x-auto border border-slate-200 rounded-xl">
+            <table class="w-full text-left text-sm border-collapse">
+              <thead class="bg-slate-50 text-xs font-semibold uppercase text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th class="py-3 px-4">帳號 (Username)</th>
+                  <th class="py-3 px-4">員工姓名 / 顯示名稱</th>
+                  <th class="py-3 px-4">角色權限</th>
+                  <th class="py-3 px-4">建立時間</th>
+                  <th class="py-3 px-4 text-center">操作</th>
+                </tr>
+              </thead>
+              <tbody id="user-table-body" class="divide-y divide-slate-100 text-slate-700">
+                <!-- 動態注入 -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ==================== Excel 批次匯入員工帳號 Modal 視窗 ==================== -->
+  <div id="modal-import-users" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 border border-slate-200">
+      <div class="flex items-center justify-between mb-4">
+        <div class="flex items-center gap-2">
+          <div class="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
+            <i class="ph ph-file-arrow-up text-lg"></i>
+          </div>
+          <h3 class="text-base font-bold text-slate-800">Excel 表格批次匯入員工身分與密碼</h3>
+        </div>
+        <button type="button" id="btn-close-import-modal" class="text-slate-400 hover:text-slate-600"><i class="ph ph-x text-xl"></i></button>
+      </div>
+
+      <p class="text-xs text-slate-500 mb-4 leading-relaxed">
+        可一次上傳包含數十位至數百位同仁的 Excel/CSV 名單。系統將自動建立帳號、加密密碼，並於該同仁登入時印上專屬身分浮水印。
+      </p>
+
+      <!-- 匯入格式提示與範本下載卡片 -->
+      <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-4 text-xs">
+        <div class="flex items-center justify-between mb-2">
+          <span class="font-bold text-slate-700">表格欄位規範格式：</span>
+          <a href="/api/template/users" download class="text-indigo-600 hover:text-indigo-800 font-semibold flex items-center gap-1">
+            <i class="ph ph-download-simple"></i>下載空白標準範本
+          </a>
+        </div>
+        <div class="grid grid-cols-4 gap-1.5 text-[11px] text-center font-mono font-medium">
+          <div class="bg-indigo-50 text-indigo-700 p-1.5 rounded-lg border border-indigo-100">
+            <strong>欄位 1</strong><br>員工帳號 (必填)
+          </div>
+          <div class="bg-indigo-50 text-indigo-700 p-1.5 rounded-lg border border-indigo-100">
+            <strong>欄位 2</strong><br>登入密碼 (必填)
+          </div>
+          <div class="bg-indigo-50 text-indigo-700 p-1.5 rounded-lg border border-indigo-100">
+            <strong>欄位 3</strong><br>姓名/部門 (選填)
+          </div>
+          <div class="bg-indigo-50 text-indigo-700 p-1.5 rounded-lg border border-indigo-100">
+            <strong>欄位 4</strong><br>角色權限 (選填)
+          </div>
+        </div>
+      </div>
+
+      <form id="import-users-form" class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 uppercase mb-1.5">選擇員工名單檔案 (.xlsx, .xls, .csv)</label>
+          <input type="file" id="users-file-input" accept=".xlsx,.xls,.csv" required
+            class="w-full text-xs text-slate-500 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 cursor-pointer border border-slate-300 rounded-xl p-2 bg-white">
+        </div>
+
+        <div id="import-users-alert" class="hidden p-3 rounded-xl text-xs"></div>
+
+        <div class="pt-2 flex justify-end gap-2">
+          <button type="button" id="btn-cancel-import-modal" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100">取消</button>
+          <button type="submit" id="btn-submit-import-users" class="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow flex items-center gap-1.5">
+            <i class="ph ph-check"></i>
+            <span>開始解析並批次匯入</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 新增使用者 Modal 視窗 ==================== -->
+  <div id="modal-create-user" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-200">
+      <div class="flex items-center justify-between mb-5">
+        <h3 class="text-lg font-bold text-slate-800">建立新員工帳號</h3>
+        <button id="btn-close-modal" class="text-slate-400 hover:text-slate-600"><i class="ph ph-x text-xl"></i></button>
+      </div>
+
+      <form id="create-user-form" class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">員工帳號 *</label>
+          <input type="text" id="new-username" required placeholder="例如: emp_wang"
+            class="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">登入密碼 *</label>
+          <input type="password" id="new-password" required placeholder="設定預設密碼"
+            class="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">員工姓名 / 部門備註</label>
+          <input type="text" id="new-display-name" placeholder="例如: 王大明 (業務一組)"
+            class="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">角色權限</label>
+          <select id="new-role" class="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            <option value="viewer">一般檢視者 (僅能查看資料)</option>
+            <option value="admin">系統管理員 (可上傳表格與管理帳號)</option>
+          </select>
+        </div>
+
+        <div class="pt-3 flex justify-end gap-2">
+          <button type="button" id="btn-cancel-modal" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100">取消</button>
+          <button type="submit" class="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow">建立帳號</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== Excel 風格欄位篩選與排序浮動彈窗 ==================== -->
+  <div id="column-filter-popup" class="hidden fixed z-50 bg-white rounded-2xl shadow-2xl border border-slate-200 p-4 w-72 text-xs select-none">
+    <div class="flex items-center justify-between border-b border-slate-100 pb-2 mb-3">
+      <div class="font-bold text-slate-800 flex items-center gap-1.5 truncate">
+        <i class="ph ph-funnel text-indigo-600 text-sm"></i>
+        <span id="popup-column-name">欄位名稱</span>
+      </div>
+      <button type="button" onclick="closeColumnFilterPopup()" class="text-slate-400 hover:text-slate-600 p-1">
+        <i class="ph ph-x text-base"></i>
+      </button>
+    </div>
+
+    <!-- 排序按鈕 -->
+    <div class="space-y-1 mb-3">
+      <button type="button" onclick="popupSort('asc')"
+        class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-indigo-50 hover:text-indigo-700 flex items-center gap-2 font-medium text-slate-700 transition">
+        <i class="ph ph-sort-ascending text-indigo-600 text-base"></i>
+        <span>升冪排序 (小 ➔ 大 / A ➔ Z)</span>
+      </button>
+      <button type="button" onclick="popupSort('desc')"
+        class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-indigo-50 hover:text-indigo-700 flex items-center gap-2 font-medium text-slate-700 transition">
+        <i class="ph ph-sort-descending text-indigo-600 text-base"></i>
+        <span>降冪排序 (大 ➔ 小 / Z ➔ A)</span>
+      </button>
+    </div>
+
+    <!-- 數值篩選清單 -->
+    <div class="border-t border-slate-100 pt-2 mb-2">
+      <div class="font-bold text-slate-600 mb-1.5">內容篩選：</div>
+      
+      <!-- 搜尋篩選項目 -->
+      <div class="relative mb-2">
+        <i class="ph ph-magnifying-glass absolute left-2.5 top-2 text-slate-400 text-xs"></i>
+        <input type="text" id="popup-search-input" placeholder="搜尋此欄內容值..."
+          class="w-full pl-7 pr-2 py-1 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500">
+      </div>
+
+      <!-- 全選勾選項目 -->
+      <div class="flex items-center justify-between text-[11px] text-slate-500 mb-1 px-1">
+        <label class="flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
+          <input type="checkbox" id="popup-select-all" checked class="rounded text-indigo-600 focus:ring-indigo-500">
+          <span>(全選)</span>
+        </label>
+        <span id="popup-selected-count" class="text-slate-400">0 項</span>
+      </div>
+
+      <!-- 獨立值清單 -->
+      <div id="popup-values-list" class="max-h-40 overflow-y-auto space-y-1 border border-slate-100 rounded-lg p-1.5 bg-slate-50/50">
+        <!-- 動態產生核取方塊 -->
+      </div>
+    </div>
+
+    <!-- 底部操作列 -->
+    <div class="flex items-center justify-between border-t border-slate-100 pt-2.5 mt-2">
+      <button type="button" onclick="popupClearFilter()" class="text-rose-600 hover:text-rose-800 font-semibold px-2 py-1 rounded hover:bg-rose-50 transition text-[11px]">
+        清除此欄篩選
+      </button>
+      <div class="flex items-center gap-1.5">
+        <button type="button" onclick="closeColumnFilterPopup()" class="px-2.5 py-1 rounded-lg text-slate-500 hover:bg-slate-100 text-[11px]">取消</button>
+        <button type="button" onclick="popupApplyFilter()" class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-sm text-[11px]">確定套用</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 動態身分安全浮水印層 (動態插入與防竄改監聽) ==================== -->
+  <div id="security-watermark-overlay" aria-hidden="true"></div>
+
+  <!-- JavaScript 核心邏輯 -->
+  <script src="app.js"></script>
+</body>
+</html>

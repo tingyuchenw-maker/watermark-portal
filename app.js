@@ -9,6 +9,7 @@ let filteredRows = [];
 let currentPage = 1;
 const rowsPerPage = 15;
 let watermarkTimer = null;
+
 // DOM Elements
 const loginContainer = document.getElementById('login-container');
 const appContainer = document.getElementById('app-container');
@@ -278,14 +279,272 @@ navBtnAdmin.addEventListener('click', () => {
   loadUsersList();
 });
 
+// 設定 PDF.js Worker
+if (window.pdfjsLib) {
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
+
 // ==========================================
-// 3. 多檔案切換、大分類篩選、Excel 欄位篩選與排序
+// 3. 多檔案切換、大分類篩選、Excel 欄位篩選與排序、PDF 浮水印檢視
 // ==========================================
 
 let currentCategory = 'all'; // 'all' (全部), '條件與階段', '實績表'
 let allFilesList = []; // 伺服器端所有檔案清單快取
 let activeColumnFilters = {}; // 各欄位篩選集合: { [colIndex]: Set(['值1', '值2']) }
 let currentFilterPopupCol = -1; // 正在開啟篩選浮動窗的欄位索引
+
+// PDF 檢視器狀態
+let currentPdfDoc = null;
+let currentPdfFileId = null;
+let currentPdfScale = 1.2;
+let pdfRenderSeq = 0;
+
+function formatFileSize(bytes) {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function showExcelViewMode() {
+  const excelBox = document.getElementById('excel-table-container');
+  const pdfBox = document.getElementById('pdf-doc-container');
+  const searchBar = document.getElementById('search-bar-container');
+  const hintBar = document.getElementById('table-hint-bar');
+  const pdfViewer = document.getElementById('pdf-pages-viewer');
+
+  if (excelBox) excelBox.classList.remove('hidden');
+  if (searchBar) searchBar.classList.remove('hidden');
+  if (hintBar) hintBar.classList.remove('hidden');
+  if (pdfBox) pdfBox.classList.add('hidden');
+  if (pdfViewer) pdfViewer.innerHTML = '';
+
+  pdfRenderSeq++;
+  currentPdfDoc = null;
+  currentPdfFileId = null;
+}
+
+function showPdfViewMode() {
+  const excelBox = document.getElementById('excel-table-container');
+  const pdfBox = document.getElementById('pdf-doc-container');
+  const searchBar = document.getElementById('search-bar-container');
+  const hintBar = document.getElementById('table-hint-bar');
+
+  closeColumnFilterPopup();
+  if (excelBox) excelBox.classList.add('hidden');
+  if (searchBar) searchBar.classList.add('hidden');
+  if (hintBar) hintBar.classList.add('hidden');
+  if (pdfBox) pdfBox.classList.remove('hidden');
+}
+
+// 直接將動態身分浮水印繪製進 PDF 單頁 Canvas 像素內 (雙重防護：即使移除 DOM 覆蓋層仍保留浮水印)
+function bakeWatermarkOntoCanvas(ctx, cssWidth, cssHeight, outputScale, user, ip) {
+  if (!user) return;
+  const now = new Date();
+  const timeString = now.getFullYear() + '-' +
+    String(now.getMonth() + 1).padStart(2, '0') + '-' +
+    String(now.getDate()).padStart(2, '0') + ' ' +
+    String(now.getHours()).padStart(2, '0') + ':' +
+    String(now.getMinutes()).padStart(2, '0') + ':' +
+    String(now.getSeconds()).padStart(2, '0');
+
+  const line1 = `${user.displayName || user.username} (${user.username})`;
+  const line2 = `IP: ${ip} | ${timeString}`;
+  const line3 = '機密文件 嚴禁截圖與外洩';
+
+  ctx.save();
+  ctx.setTransform(outputScale, 0, 0, outputScale, 0, 0);
+
+  const stepX = 280;
+  const stepY = 190;
+  for (let y = 60; y < cssHeight + stepY; y += stepY) {
+    for (let x = 60; x < cssWidth + stepX; x += stepX) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate((-28 * Math.PI) / 180);
+      ctx.textAlign = 'center';
+
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillStyle = 'rgba(71, 85, 105, 0.13)';
+      ctx.fillText(line1, 0, -10);
+
+      ctx.font = '11px sans-serif';
+      ctx.fillStyle = 'rgba(71, 85, 105, 0.11)';
+      ctx.fillText(line2, 0, 8);
+
+      ctx.font = 'italic 10px sans-serif';
+      ctx.fillStyle = 'rgba(225, 29, 72, 0.11)';
+      ctx.fillText(line3, 0, 24);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+async function computeFitWidthScale(pdf) {
+  const viewer = document.getElementById('pdf-pages-viewer');
+  const firstPage = await pdf.getPage(1);
+  const baseViewport = firstPage.getViewport({ scale: 1 });
+  const containerWidth = viewer && viewer.clientWidth > 100 ? viewer.clientWidth - 48 : 820;
+  const fitScale = containerWidth / baseViewport.width;
+  return Math.max(0.6, Math.min(1.5, Math.round(fitScale * 100) / 100));
+}
+
+async function renderAllPdfPages(seq) {
+  if (!currentPdfDoc) return;
+  const viewer = document.getElementById('pdf-pages-viewer');
+  const statusBox = document.getElementById('pdf-status-box');
+  const zoomLabel = document.getElementById('pdf-zoom-label');
+  if (!viewer) return;
+
+  if (zoomLabel) zoomLabel.textContent = `${Math.round(currentPdfScale * 100)}%`;
+  if (statusBox) {
+    statusBox.classList.add('hidden');
+    statusBox.innerHTML = '';
+  }
+
+  viewer.innerHTML = '';
+  const totalPages = currentPdfDoc.numPages;
+  const outputScale = Math.min(window.devicePixelRatio || 1, 2);
+
+  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    if (seq !== pdfRenderSeq) return;
+
+    const page = await currentPdfDoc.getPage(pageNum);
+    if (seq !== pdfRenderSeq) return;
+
+    const viewport = page.getViewport({ scale: currentPdfScale });
+
+    const pageCard = document.createElement('div');
+    pageCard.className = 'pdf-page-card bg-white shadow-md rounded-lg overflow-hidden border border-slate-300/70 shrink-0';
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'pdf-page-canvas block';
+    canvas.width = Math.floor(viewport.width * outputScale);
+    canvas.height = Math.floor(viewport.height * outputScale);
+    canvas.style.width = `${Math.floor(viewport.width)}px`;
+    canvas.style.height = `${Math.floor(viewport.height)}px`;
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    const pageFooter = document.createElement('div');
+    pageFooter.className = 'px-3 py-1 bg-slate-50 border-t border-slate-100 text-[11px] text-slate-400 text-center font-mono';
+    pageFooter.textContent = `第 ${pageNum} / ${totalPages} 頁`;
+
+    pageCard.appendChild(canvas);
+    pageCard.appendChild(pageFooter);
+    viewer.appendChild(pageCard);
+
+    const ctx = canvas.getContext('2d');
+    const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : null;
+
+    await page.render({
+      canvasContext: ctx,
+      transform: transform,
+      viewport: viewport,
+    }).promise;
+
+    if (seq !== pdfRenderSeq) return;
+
+    // 將浮水印直接壓印至該頁 Canvas 上
+    bakeWatermarkOntoCanvas(ctx, viewport.width, viewport.height, outputScale, currentUser, currentClientIp);
+  }
+}
+
+async function loadAndRenderPdf(fileId) {
+  const seq = ++pdfRenderSeq;
+  showPdfViewMode();
+
+  const statusBox = document.getElementById('pdf-status-box');
+  const viewer = document.getElementById('pdf-pages-viewer');
+  const countBadge = document.getElementById('pdf-page-count-badge');
+
+  if (countBadge) countBadge.textContent = '載入中...';
+  if (viewer) viewer.innerHTML = '';
+  if (statusBox) {
+    statusBox.classList.remove('hidden');
+    statusBox.innerHTML = '<i class="ph ph-spinner animate-spin text-3xl text-rose-500 mb-2 inline-block"></i><div>正在載入 PDF 並套用動態身分浮水印...</div>';
+  }
+
+  if (!window.pdfjsLib) {
+    if (statusBox) {
+      statusBox.innerHTML = '<div class="text-rose-600 font-semibold">PDF 檢視元件載入失敗，請確認網路連線後重新整理頁面。</div>';
+    }
+    return;
+  }
+
+  try {
+    const res = await authFetch('/api/files/' + encodeURIComponent(fileId) + '/pdf');
+    if (!res.ok) {
+      let errMsg = 'PDF 載入失敗';
+      try {
+        const errData = await res.json();
+        if (errData.error) errMsg = errData.error;
+      } catch (e) {}
+      throw new Error(errMsg);
+    }
+
+    const arrayBuffer = await res.arrayBuffer();
+    if (seq !== pdfRenderSeq) return;
+
+    const loadingTask = window.pdfjsLib.getDocument({
+      data: new Uint8Array(arrayBuffer),
+      cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/',
+    });
+
+    const pdf = await loadingTask.promise;
+    if (seq !== pdfRenderSeq) return;
+
+    currentPdfDoc = pdf;
+    currentPdfFileId = fileId;
+    if (countBadge) countBadge.textContent = `共 ${pdf.numPages} 頁`;
+
+    currentPdfScale = await computeFitWidthScale(pdf);
+    if (seq !== pdfRenderSeq) return;
+
+    await renderAllPdfPages(seq);
+  } catch (err) {
+    if (seq !== pdfRenderSeq) return;
+    console.error('PDF render failed:', err);
+    if (countBadge) countBadge.textContent = '載入失敗';
+    if (statusBox) {
+      statusBox.classList.remove('hidden');
+      statusBox.innerHTML = `<div class="text-rose-600 font-semibold mb-1">無法顯示此 PDF 文件</div><div class="text-xs text-slate-500">${escapeHtml(err.message)}</div>`;
+    }
+  }
+}
+
+// 綁定 PDF 縮放與右鍵防護按鈕
+const pdfPagesViewer = document.getElementById('pdf-pages-viewer');
+if (pdfPagesViewer) {
+  pdfPagesViewer.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+const btnPdfZoomOut = document.getElementById('btn-pdf-zoom-out');
+const btnPdfZoomIn = document.getElementById('btn-pdf-zoom-in');
+const btnPdfZoomFit = document.getElementById('btn-pdf-zoom-fit');
+if (btnPdfZoomOut) {
+  btnPdfZoomOut.addEventListener('click', () => {
+    if (!currentPdfDoc) return;
+    currentPdfScale = Math.max(0.5, Math.round((currentPdfScale - 0.15) * 100) / 100);
+    renderAllPdfPages(++pdfRenderSeq);
+  });
+}
+if (btnPdfZoomIn) {
+  btnPdfZoomIn.addEventListener('click', () => {
+    if (!currentPdfDoc) return;
+    currentPdfScale = Math.min(2.5, Math.round((currentPdfScale + 0.15) * 100) / 100);
+    renderAllPdfPages(++pdfRenderSeq);
+  });
+}
+if (btnPdfZoomFit) {
+  btnPdfZoomFit.addEventListener('click', async () => {
+    if (!currentPdfDoc) return;
+    currentPdfScale = await computeFitWidthScale(currentPdfDoc);
+    renderAllPdfPages(++pdfRenderSeq);
+  });
+}
 
 const fileSelector = document.getElementById('file-selector');
 if (fileSelector) {
@@ -297,7 +556,7 @@ if (fileSelector) {
 }
 
 // 切換大類別標籤 (全部檔案 / 條件與階段 / 實績表)
-window.switchCategory = function (cat) {
+window.switchCategory = function (cat, preferredFileId = null) {
   currentCategory = cat;
 
   const tabAll = document.getElementById('tab-cat-all');
@@ -317,7 +576,7 @@ window.switchCategory = function (cat) {
     tabPerformance.className = 'px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm bg-amber-600 text-white';
   }
 
-  renderFileSelector();
+  renderFileSelector(preferredFileId);
 };
 
 // 依據目前選定之大類別過濾並渲染前台檔案下拉選單
@@ -330,19 +589,13 @@ function renderFileSelector(preferredFileId = null) {
     : allFilesList.filter((f) => (f.category || '條件與階段') === currentCategory);
 
   if (visibleFiles.length === 0) {
+    showExcelViewMode();
     selector.innerHTML = `<option value="">(「${currentCategory === 'all' ? '全部' : currentCategory}」尚無任何檔案)</option>`;
-    document.getElementById('table-filename').textContent = `尚無「${currentCategory === 'all' ? '任何' : currentCategory}」表格`;
+    document.getElementById('table-filename').textContent = `尚無「${currentCategory === 'all' ? '任何' : currentCategory}」檔案`;
     document.getElementById('table-total-badge').textContent = '0 筆資料';
     const catTag = document.getElementById('table-category-tag');
     if (catTag) catTag.classList.add('hidden');
-    document.getElementById('table-meta-info').textContent = '請至「上傳與後台」上傳該分類之 Excel 或 PDF 表格';
-
-    // 隱藏 PDF 區塊，顯示 Excel 表格區塊並顯示無資料狀態
-    const excelTableContainer = document.getElementById('excel-table-container');
-    const pdfDocContainer = document.getElementById('pdf-doc-container');
-    if (pdfDocContainer) pdfDocContainer.classList.add('hidden');
-    if (excelTableContainer) excelTableContainer.classList.remove('hidden');
-
+    document.getElementById('table-meta-info').textContent = '請至「上傳與後台」上傳該分類之 Excel 或 PDF 檔案';
     document.getElementById('table-body').innerHTML = `
       <tr><td colspan="10" class="py-12 text-center text-slate-400">目前「${escapeHtml(currentCategory)}」分類尚無發布檔案</td></tr>
     `;
@@ -353,7 +606,8 @@ function renderFileSelector(preferredFileId = null) {
   visibleFiles.forEach((file) => {
     const isPerf = file.category === '實績表';
     const tag = isPerf ? '【實績表】' : '【條件與階段】';
-    optionsHtml += `<option value="${escapeHtml(file.id)}">${tag} ${escapeHtml(file.fileName)} (${file.totalRows} 筆)</option>`;
+    const labelSuffix = file.fileType === 'pdf' ? '[PDF]' : `(${file.totalRows} 筆)`;
+    optionsHtml += `<option value="${escapeHtml(file.id)}">${tag} ${escapeHtml(file.fileName)} ${labelSuffix}</option>`;
   });
   selector.innerHTML = optionsHtml;
 
@@ -382,7 +636,7 @@ async function loadAvailableFiles(preferredFileId = null) {
 let currentSortColumn = -1; // -1 表示使用原始上傳順序
 let currentSortDirection = 'asc'; // 'asc' 或 'desc'
 
-// 依據檔案 ID 載入詳細多欄多行資料
+// 依據檔案 ID 載入詳細內容 (支援 Excel 表格與 PDF 文件)
 async function loadFileById(fileId) {
   if (!fileId) return;
   try {
@@ -393,31 +647,14 @@ async function loadFileById(fileId) {
       currentSortColumn = -1;
       currentSortDirection = 'asc';
       activeColumnFilters = {}; // 切換新檔案時重設欄位篩選
+      renderTableMeta();
 
-      // 取得 Excel 與 PDF 預覽用的容器 DOM 元素
-      const excelTableContainer = document.getElementById('excel-table-container');
-      const pdfDocContainer = document.getElementById('pdf-doc-container');
-      const pdfIframe = document.getElementById('pdf-iframe');
-
-      if (fullTableData.fileType === 'pdf') {
-        // 如果是 PDF，隱藏 Excel 容器、顯示 PDF 容器並載入 Base64
-        if (excelTableContainer) excelTableContainer.classList.add('hidden');
-        if (pdfDocContainer) pdfDocContainer.classList.remove('hidden');
-        if (pdfIframe) {
-          pdfIframe.src = `data:application/pdf;base64,${fullTableData.pdfData}`;
-        }
-        // 隱藏不適用的排序與篩選提示
-        const sortPill = document.getElementById('sort-status-pill');
-        const filterPill = document.getElementById('filter-status-pill');
-        if (sortPill) sortPill.classList.add('hidden');
-        if (filterPill) filterPill.classList.add('hidden');
+      if (data.file.fileType === 'pdf') {
+        await loadAndRenderPdf(data.file.id);
       } else {
-        // 如果是 Excel / CSV，隱藏 PDF 預覽、顯示 Excel 表格並套用搜尋/排序
-        if (pdfDocContainer) pdfDocContainer.classList.add('hidden');
-        if (excelTableContainer) excelTableContainer.classList.remove('hidden');
+        showExcelViewMode();
         applySearchAndSort();
       }
-      renderTableMeta();
     }
   } catch (err) {
     console.error('Load file detail failed:', err);
@@ -426,8 +663,17 @@ async function loadFileById(fileId) {
 
 function renderTableMeta() {
   document.getElementById('table-filename').textContent = fullTableData.fileName;
-  document.getElementById('table-total-badge').textContent = `${fullTableData.rows.length} 筆資料`;
-  
+  const totalBadge = document.getElementById('table-total-badge');
+
+  if (fullTableData.fileType === 'pdf') {
+    totalBadge.textContent = 'PDF 文件';
+    totalBadge.className = 'px-2 py-0.5 text-xs rounded-full bg-rose-50 text-rose-700 font-medium';
+  } else {
+    const rowCount = Array.isArray(fullTableData.rows) ? fullTableData.rows.length : (fullTableData.totalRows || 0);
+    totalBadge.textContent = `${rowCount} 筆資料`;
+    totalBadge.className = 'px-2 py-0.5 text-xs rounded-full bg-indigo-50 text-indigo-700 font-medium';
+  }
+
   const catTag = document.getElementById('table-category-tag');
   if (catTag) {
     const isPerf = fullTableData.category === '實績表';
@@ -438,8 +684,9 @@ function renderTableMeta() {
   }
 
   const uploadDate = new Date(fullTableData.uploadedAt).toLocaleString('zh-TW');
+  const sizeText = fullTableData.fileSize ? ` | 大小: ${formatFileSize(fullTableData.fileSize)}` : '';
   document.getElementById('table-meta-info').textContent =
-    `更新時間: ${uploadDate} | 發布人員: ${fullTableData.uploadedBy}`;
+    `更新時間: ${uploadDate} | 發布人員: ${fullTableData.uploadedBy}${sizeText}`;
 }
 
 // 點擊表頭標題切換排序 (升冪 -> 降冪 -> 重設)
@@ -885,11 +1132,12 @@ fileInput.addEventListener('change', updateFileDisplay);
 function updateFileDisplay() {
   if (fileInput.files && fileInput.files[0]) {
     const file = fileInput.files[0];
-    fileChosenText.textContent = `已選擇：${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+    const isPdf = file.name.toLowerCase().endsWith('.pdf');
+    fileChosenText.textContent = `已選擇${isPdf ? ' PDF ' : ''}：${file.name} (${formatFileSize(file.size)})`;
     fileChosenText.classList.add('text-indigo-600', 'font-medium');
     btnUploadSubmit.disabled = false;
   } else {
-    fileChosenText.textContent = '尚未選擇任何檔案 (限制 25MB 以內)';
+    fileChosenText.textContent = '尚未選擇任何檔案 (支援 .xlsx .xls .csv .pdf，限制 25MB 以內)';
     fileChosenText.classList.remove('text-indigo-600', 'font-medium');
     btnUploadSubmit.disabled = true;
   }
@@ -908,7 +1156,7 @@ uploadForm.addEventListener('submit', async (e) => {
   formData.append('customTitle', customTitleInput ? customTitleInput.value.trim() : '');
 
   btnUploadSubmit.disabled = true;
-  btnUploadSubmit.innerHTML = '<i class="ph ph-spinner animate-spin"></i><span>檔案解析中...</span>';
+  btnUploadSubmit.innerHTML = '<i class="ph ph-spinner animate-spin"></i><span>檔案上傳處理中...</span>';
 
   try {
     const res = await authFetch('/api/upload', {
@@ -918,23 +1166,26 @@ uploadForm.addEventListener('submit', async (e) => {
     const result = await res.json();
 
     if (res.ok) {
-      alert('✅ Excel 表格上傳並解析成功！已依分類加入檔案清單。');
+      const isPdf = result.file && result.file.fileType === 'pdf';
+      alert(isPdf
+        ? '✅ PDF 文件上傳成功！已套用動態浮水印並發布至前台。'
+        : '✅ Excel 表格上傳並解析成功！已依分類加入檔案清單。');
       fileInput.value = '';
       if (customTitleInput) customTitleInput.value = '';
       updateFileDisplay();
-      
+
       const newFileId = result.file ? result.file.id : (result.table ? result.table.id : null);
-      // 若上傳了特定類別，切換至該分類
       if (result.file && result.file.category) {
         currentCategory = result.file.category;
-        switchCategory(currentCategory);
       }
 
-      await loadAvailableFiles(newFileId);
-      await loadAdminFileList();
-
-      // 自動跳轉回資料檢視頁
+      // 先切換至資料檢視頁讓 PDF 容器取得正確寬度，再刷新清單並載入新檔案
       navBtnData.click();
+      const listRes = await authFetch('/api/files');
+      const listData = await listRes.json();
+      allFilesList = listData.files || [];
+      window.switchCategory(currentCategory, newFileId);
+      await loadAdminFileList();
     } else {
       alert('❌ 上傳失敗：' + (result.error || '未知錯誤'));
     }
@@ -969,24 +1220,28 @@ async function loadAdminFileList() {
     data.files.forEach((f) => {
       const uploadDate = new Date(f.uploadedAt).toLocaleString('zh-TW');
       const isPerf = f.category === '實績表';
+      const isPdf = f.fileType === 'pdf';
       const catBadge = isPerf
         ? '<span class="px-2 py-0.5 rounded text-[11px] font-bold bg-amber-100 text-amber-800">實績表</span>'
         : '<span class="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-100 text-emerald-800">條件與階段</span>';
+      const fileIcon = isPdf
+        ? '<i class="ph ph-file-pdf text-rose-600 text-lg shrink-0"></i>'
+        : '<i class="ph ph-file-xls text-emerald-600 text-lg shrink-0"></i>';
+      const countBadgeHtml = isPdf
+        ? `<span class="px-2 py-0.5 rounded text-xs font-semibold bg-rose-50 text-rose-700">${f.fileSize ? formatFileSize(f.fileSize) : 'PDF'}</span>`
+        : `<span class="px-2 py-0.5 rounded text-xs font-semibold bg-indigo-50 text-indigo-700">${f.totalRows} 筆</span>`;
 
       html += `
         <tr class="hover:bg-slate-50 transition">
           <td class="py-3 px-4 font-semibold text-slate-800">
             <div class="flex items-center gap-2">
-              <i class="${f.fileType === 'pdf' ? 'ph ph-file-pdf text-rose-600' : 'ph ph-file-xls text-emerald-600'} text-lg shrink-0"></i>
+              ${fileIcon}
               <span class="truncate max-w-xs" title="${escapeHtml(f.fileName)}">${escapeHtml(f.fileName)}</span>
             </div>
           </td>
-          
           <td class="py-3 px-4">${catBadge}</td>
-          <td class="py-3 px-4 text-xs text-slate-500">${escapeHtml(f.sheetName || 'Sheet1')}</td>
-          <td class="py-3 px-4">
-            <span class="px-2 py-0.5 rounded text-xs font-semibold bg-indigo-50 text-indigo-700">${f.totalRows} 筆</span>
-          </td>
+          <td class="py-3 px-4 text-xs text-slate-500">${escapeHtml(f.sheetName || (isPdf ? 'PDF 文件' : 'Sheet1'))}</td>
+          <td class="py-3 px-4">${countBadgeHtml}</td>
           <td class="py-3 px-4 text-xs text-slate-600">${escapeHtml(f.uploadedBy || '管理員')}</td>
           <td class="py-3 px-4 text-xs text-slate-400">${uploadDate}</td>
           <td class="py-3 px-4 text-center whitespace-nowrap space-x-2">
@@ -1003,14 +1258,19 @@ async function loadAdminFileList() {
 }
 
 window.viewFileFromAdmin = async function(fileId) {
+  navBtnData.click();
+  const target = allFilesList.find((f) => f.id === fileId);
+  if (target && currentCategory !== 'all' && (target.category || '條件與階段') !== currentCategory) {
+    window.switchCategory('all', fileId);
+    return;
+  }
   const selector = document.getElementById('file-selector');
   if (selector) selector.value = fileId;
   await loadFileById(fileId);
-  navBtnData.click();
 };
 
 window.deleteFile = async function(fileId, fileName) {
-  if (!confirm(`確定要刪除表格檔案「${fileName}」嗎？\n刪除後員工將無法再查閱此表格。`)) {
+  if (!confirm(`確定要刪除檔案「${fileName}」嗎？\n刪除後員工將無法再查閱此檔案。`)) {
     return;
   }
   try {
@@ -1031,19 +1291,23 @@ window.deleteFile = async function(fileId, fileName) {
 // ==========================================
 // 6. 管理員：帳號管理 (User Management)
 // ==========================================
+
 async function loadUsersList() {
   try {
     const res = await authFetch('/api/users');
     const data = await res.json();
     const tbody = document.getElementById('user-table-body');
+
     if (!data.users || data.users.length === 0) {
       tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-slate-400">目前尚無使用者</td></tr>';
       return;
     }
+
     let rowsHtml = '';
     data.users.forEach((u) => {
       const createdDate = new Date(u.createdAt).toLocaleDateString('zh-TW');
       const isCurrentAdmin = currentUser && currentUser.username === u.username;
+
       rowsHtml += `
         <tr class="hover:bg-slate-50 transition">
           <td class="py-3 px-4 font-mono font-medium text-slate-800">${escapeHtml(u.username)}</td>
@@ -1066,11 +1330,13 @@ async function loadUsersList() {
         </tr>
       `;
     });
+
     tbody.innerHTML = rowsHtml;
   } catch (err) {
     console.error('Load users error:', err);
   }
 }
+
 // 批次匯入使用者 Modal 開關
 const modalImportUsers = document.getElementById('modal-import-users');
 const btnOpenImportUsers = document.getElementById('btn-open-import-users');
@@ -1088,6 +1354,7 @@ if (btnOpenImportUsers) {
 }
 if (btnCloseImportModal) btnCloseImportModal.addEventListener('click', () => modalImportUsers.classList.add('hidden'));
 if (btnCancelImportModal) btnCancelImportModal.addEventListener('click', () => modalImportUsers.classList.add('hidden'));
+
 if (importUsersForm) {
   importUsersForm.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1095,17 +1362,20 @@ if (importUsersForm) {
       alert('請先選擇要匯入的 Excel 檔案');
       return;
     }
+
     const formData = new FormData();
     formData.append('usersFile', usersFileInput.files[0]);
+
     btnSubmitImportUsers.disabled = true;
     btnSubmitImportUsers.innerHTML = '<i class="ph ph-spinner animate-spin"></i><span>匯入解析中...</span>';
 
-     try {
+    try {
       const res = await authFetch('/api/users/import', {
         method: 'POST',
         body: formData,
       });
       const result = await res.json();
+
       if (res.ok) {
         alert('🎉 ' + result.message);
         modalImportUsers.classList.add('hidden');
@@ -1129,23 +1399,26 @@ const btnOpenCreateUser = document.getElementById('btn-open-create-user');
 const btnCloseModal = document.getElementById('btn-close-modal');
 const btnCancelModal = document.getElementById('btn-cancel-modal');
 const createUserForm = document.getElementById('create-user-form');
+
 btnOpenCreateUser.addEventListener('click', () => modalCreateUser.classList.remove('hidden'));
 btnCloseModal.addEventListener('click', () => modalCreateUser.classList.add('hidden'));
 btnCancelModal.addEventListener('click', () => modalCreateUser.classList.add('hidden'));
+
 createUserForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const username = document.getElementById('new-username').value;
   const password = document.getElementById('new-password').value;
   const displayName = document.getElementById('new-display-name').value;
   const role = document.getElementById('new-role').value;
-  
-   try {
+
+  try {
     const res = await authFetch('/api/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password, displayName, role }),
     });
     const result = await res.json();
+
     if (res.ok) {
       alert('✅ 員工帳號建立成功！');
       createUserForm.reset();
@@ -1158,10 +1431,12 @@ createUserForm.addEventListener('submit', async (e) => {
     alert('❌ 連線錯誤：' + err.message);
   }
 });
+
 window.deleteUser = async function (username) {
   if (!confirm(`確定要刪除帳號「${username}」嗎？刪除後該員工將無法再登入。`)) {
     return;
-  }  try {
+  }
+  try {
     const res = await authFetch(`/api/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
     const result = await res.json();
     if (res.ok) {
@@ -1173,6 +1448,7 @@ window.deleteUser = async function (username) {
     alert('刪除失敗：' + err.message);
   }
 };
+
 // 工具函式：XSS 轉義
 function escapeHtml(str) {
   if (!str) return '';

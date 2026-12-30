@@ -2,25 +2,20 @@ const express = require('express');
 const session = require('express-session');
 const multer = require('multer');
 const xlsx = require('xlsx');
-// const mammoth = require('mammoth'); // 已移除 Word 依賴，改為 PDF
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
 const app = express();
-
-// 記憶體 Token 快取 (避免登入寫入檔案觸發 Nodemon / Live Server 瀏覽器熱重載)
-const activeTokens = {};
-
 const PORT = process.env.PORT || 3000;
 
 // 信任雲端反向代理 (Render / Cloudflare 等 HTTPS 轉發)
 app.set('trust proxy', 1);
 
 // Middleware
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 app.use(
   session({
     secret: process.env.SESSION_SECRET || 'secure-watermark-secret-key-2026',
@@ -38,12 +33,16 @@ app.use(
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.static(__dirname));
 
-// Persistent JSON Storage setup
+// Persistent JSON Storage & PDF Storage setup
 const DATA_DIR = path.join(__dirname, 'data');
+const PDF_DIR = path.join(DATA_DIR, 'pdfs');
 const DB_FILE = path.join(DATA_DIR, 'store.json');
 
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+if (!fs.existsSync(PDF_DIR)) {
+  fs.mkdirSync(PDF_DIR, { recursive: true });
 }
 
 function loadDatabase() {
@@ -65,7 +64,6 @@ function loadDatabase() {
         ['STAGE-05', '特別激勵', '單月開拓 3 間新客戶', '額外特別津貼', '生效中', '業務部-趙雅婷'],
       ],
     };
-
     // Initial database template with a default admin and sample employee
     const initialData = {
       tokens: {},
@@ -101,7 +99,6 @@ function loadDatabase() {
         data.files.push(data.currentTable);
       }
     }
-
     if (data.files && Array.isArray(data.files)) {
       data.files.forEach((f) => {
         if (!f.category) f.category = '條件與階段';
@@ -116,7 +113,6 @@ function loadDatabase() {
         }
       });
     }
-    
     return data;
   } catch (err) {
     console.error('Error reading DB file, recreating:', err);
@@ -135,9 +131,6 @@ function getRequestUser(req) {
   }
   const token = req.headers['x-auth-token'] || (req.headers['authorization'] ? req.headers['authorization'].replace('Bearer ', '').trim() : null);
   if (token) {
-    if (activeTokens[token]) {
-      return activeTokens[token];
-    }
     const db = loadDatabase();
     if (db.tokens && db.tokens[token]) {
       return db.tokens[token];
@@ -155,6 +148,7 @@ function requireAuth(req, res, next) {
   req.currentUser = user;
   next();
 }
+
 function requireAdmin(req, res, next) {
   const user = getRequestUser(req);
   if (!user) {
@@ -203,18 +197,21 @@ app.post('/api/login', (req, res) => {
   if (!username || !password) {
     return res.status(400).json({ error: '請輸入帳號與密碼' });
   }
+
   const db = loadDatabase();
   const targetUser = db.users.find((u) => u.username.toLowerCase() === username.trim().toLowerCase());
+
   if (!targetUser || !bcrypt.compareSync(password, targetUser.passwordHash)) {
     return res.status(401).json({ error: '帳號或密碼錯誤' });
   }
+
   const sessionUser = {
     username: targetUser.username,
     displayName: targetUser.displayName,
     role: targetUser.role,
   };
 
-   // 生成持久化 Token 並儲存
+  // 生成持久化 Token 並儲存
   const token = crypto.randomBytes(24).toString('hex');
   if (!db.tokens) db.tokens = {};
   db.tokens[token] = {
@@ -222,8 +219,11 @@ app.post('/api/login', (req, res) => {
     createdAt: new Date().toISOString(),
   };
   saveDatabase(db);
+
   req.session.user = sessionUser;
+
   const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+
   res.json({
     message: '登入成功',
     token: token,
@@ -254,6 +254,7 @@ app.get('/api/files', requireAuth, (req, res) => {
     id: f.id,
     fileName: f.fileName,
     fileType: f.fileType || 'excel',
+    fileSize: f.fileSize || 0,
     category: f.category || '條件與階段',
     uploadedAt: f.uploadedAt,
     uploadedBy: f.uploadedBy,
@@ -263,7 +264,7 @@ app.get('/api/files', requireAuth, (req, res) => {
   res.json({ files: fileSummaries });
 });
 
-// 5. Get Single File with full data rows
+// 5. Get Single File with full data rows (or metadata for PDF)
 app.get('/api/files/:id', requireAuth, (req, res) => {
   const db = loadDatabase();
   const file = (db.files || []).find((f) => f.id === req.params.id);
@@ -272,6 +273,28 @@ app.get('/api/files/:id', requireAuth, (req, res) => {
   }
   res.json({ file });
 });
+
+// 5b. Stream PDF binary securely for authenticated PDF.js rendering (no attachment download)
+app.get('/api/files/:id/pdf', requireAuth, (req, res) => {
+  const db = loadDatabase();
+  const file = (db.files || []).find((f) => f.id === req.params.id);
+  if (!file || file.fileType !== 'pdf') {
+    return res.status(404).json({ error: '找不到指定的 PDF 檔案' });
+  }
+
+  const safeFileName = path.basename(file.pdfFileName || `${file.id}.pdf`);
+  const pdfPath = path.join(PDF_DIR, safeFileName);
+  if (!fs.existsSync(pdfPath)) {
+    return res.status(404).json({ error: '找不到 PDF 檔案內容（可能因伺服器重啟而清除，請管理員重新上傳）' });
+  }
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.sendFile(pdfPath);
+});
+
 // 6. Backward compatible table data
 app.get('/api/data', requireAuth, (req, res) => {
   const db = loadDatabase();
@@ -284,12 +307,26 @@ app.get('/api/data', requireAuth, (req, res) => {
   res.json({ table: db.currentTable });
 });
 
-// 7. Upload Excel or Word (Admin Only, multi-file & category & UTF-8 filename fix)
-app.post('/api/upload', requireAdmin, upload.single('excelFile'), async (req, res) => {
+// Wrapper to return clean JSON errors from multer
+function handleUploadSingle(fieldName) {
+  return (req, res, next) => {
+    upload.single(fieldName)(req, res, (err) => {
+      if (!err) return next();
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({ error: '檔案超過上限 25MB，請壓縮後再上傳' });
+      }
+      return res.status(400).json({ error: err.message || '檔案上傳失敗' });
+    });
+  };
+}
+
+// 7. Upload Excel or PDF (Admin Only, multi-file & category & UTF-8 filename fix)
+app.post('/api/upload', requireAdmin, handleUploadSingle('excelFile'), (req, res) => {
   try {
     if (!req.file) {
-      return res.status(400).json({ error: '請選取要上傳的檔案 (Excel 或 Word)' });
+      return res.status(400).json({ error: '請選取要上傳的檔案 (Excel 或 PDF)' });
     }
+
     // 🌟 核心修復：解決 Multer 將 UTF-8 中文檔名以 Latin1 (ISO-8859-1) 解析導致的亂碼問題
     let originalName = req.file.originalname;
     try {
@@ -301,42 +338,52 @@ app.post('/api/upload', requireAdmin, upload.single('excelFile'), async (req, re
     } catch (e) {
       originalName = req.file.originalname;
     }
+
     // 取得大分類 (條件與階段 或 實績表) 與 自訂標題
     const rawCategory = (req.body && req.body.category ? req.body.category : '').trim();
     const category = ['條件與階段', '實績表'].includes(rawCategory) ? rawCategory : '條件與階段';
     const customTitle = (req.body && req.body.customTitle ? req.body.customTitle : '').trim();
     const finalFileName = customTitle || originalName;
+
     const ext = path.extname(originalName).toLowerCase();
     const db = loadDatabase();
     if (!db.files) db.files = [];
-    
+
     // ========== PDF (.pdf) 處理路徑 ==========
     if (ext === '.pdf') {
-      const pdfData = req.file.buffer.toString('base64'); // 將 PDF 轉為 Base64 字串
+      // 驗證 PDF 檔案檔頭 (%PDF-)
+      const pdfHeader = req.file.buffer.slice(0, 5).toString('ascii');
+      if (pdfHeader !== '%PDF-') {
+        return res.status(400).json({ error: '檔案內容不是有效的 PDF 格式' });
+      }
+
+      const fileId = 'file_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+      const pdfFileName = `${fileId}.pdf`;
+      const pdfPath = path.join(PDF_DIR, pdfFileName);
+      fs.writeFileSync(pdfPath, req.file.buffer);
 
       const newFile = {
-        id: 'file_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+        id: fileId,
         fileName: finalFileName,
         originalFileName: originalName,
         fileType: 'pdf',
+        pdfFileName: pdfFileName,
+        fileSize: req.file.size,
         category: category,
         uploadedAt: new Date().toISOString(),
         uploadedBy: req.currentUser.displayName || req.currentUser.username,
         sheetName: 'PDF 文件',
         totalRows: 0,
-        pdfData: pdfData,
       };
 
       db.files.unshift(newFile);
       db.currentTable = newFile;
       saveDatabase(db);
 
-      // 回傳時不含 pdfData (節省頻寬)
-      const { pdfData: _, ...fileSummary } = newFile;
       return res.json({
-        message: 'PDF 文件上傳成功！已發布至前台。',
-        file: { ...fileSummary, pdfData: pdfData },
-        table: fileSummary,
+        message: 'PDF 文件上傳成功！已套用浮水印保護並發布至前台。',
+        file: newFile,
+        table: newFile,
       });
     }
 
@@ -348,6 +395,7 @@ app.post('/api/upload', requireAdmin, upload.single('excelFile'), async (req, re
     }
 
     const worksheet = workbook.Sheets[firstSheetName];
+    // Convert to 2D array: header row + data rows
     const rawData = xlsx.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
 
     if (!rawData || rawData.length === 0) {
@@ -369,6 +417,7 @@ app.post('/api/upload', requireAdmin, upload.single('excelFile'), async (req, re
       fileName: finalFileName,
       originalFileName: originalName,
       fileType: 'excel',
+      fileSize: req.file.size,
       category: category,
       uploadedAt: new Date().toISOString(),
       uploadedBy: req.currentUser.displayName || req.currentUser.username,
@@ -398,13 +447,25 @@ app.delete('/api/files/:id', requireAdmin, (req, res) => {
   const db = loadDatabase();
   const fileId = req.params.id;
   if (!db.files) db.files = [];
-  
-  const initialLength = db.files.length;
-  db.files = db.files.filter((f) => f.id !== fileId);
 
-  if (db.files.length === initialLength) {
+  const targetFile = db.files.find((f) => f.id === fileId);
+  if (!targetFile) {
     return res.status(404).json({ error: '找不到該檔案' });
   }
+
+  // 若為 PDF 檔案，同步刪除硬碟上的 PDF 實體檔
+  if (targetFile.fileType === 'pdf' && targetFile.pdfFileName) {
+    try {
+      const pdfPath = path.join(PDF_DIR, path.basename(targetFile.pdfFileName));
+      if (fs.existsSync(pdfPath)) {
+        fs.unlinkSync(pdfPath);
+      }
+    } catch (e) {
+      console.error('Delete PDF file error:', e);
+    }
+  }
+
+  db.files = db.files.filter((f) => f.id !== fileId);
 
   if (db.currentTable && db.currentTable.id === fileId) {
     db.currentTable = db.files.length > 0 ? db.files[0] : null;
@@ -429,6 +490,7 @@ app.get('/api/template/:type', (req, res) => {
       ['manager01', 'Admin888!', '張協理 (營運管理部)', '系統管理員'],
     ];
     const ws = xlsx.utils.aoa_to_sheet([headers, ...sampleRows]);
+    // 設定欄寬方便閱讀
     ws['!cols'] = [{ wch: 18 }, { wch: 16 }, { wch: 24 }, { wch: 32 }];
     const wb = xlsx.utils.book_new();
     xlsx.utils.book_append_sheet(wb, ws, '員工帳號名單');
@@ -482,34 +544,42 @@ app.get('/api/users', requireAdmin, (req, res) => {
   }));
   res.json({ users: safeUsers });
 });
+
 // 7. User Management: Add user (Admin Only)
 app.post('/api/users', requireAdmin, (req, res) => {
   const { username, password, displayName, role } = req.body;
   if (!username || !password) {
     return res.status(400).json({ error: '帳號與密碼為必填' });
   }
+
   const db = loadDatabase();
   if (db.users.some((u) => u.username.toLowerCase() === username.trim().toLowerCase())) {
     return res.status(400).json({ error: '此帳號已存在' });
   }
-  
-    const newUser = {
+
+  const newUser = {
     username: username.trim(),
     passwordHash: bcrypt.hashSync(password, 10),
     displayName: (displayName || username).trim(),
     role: role === 'admin' ? 'admin' : 'viewer',
     createdAt: new Date().toISOString(),
   };
+
   db.users.push(newUser);
   saveDatabase(db);
+
   res.json({ message: '帳號新增成功', user: { username: newUser.username, displayName: newUser.displayName, role: newUser.role } });
 });
 
 // 8. User Management: Batch Import from Excel (Admin Only)
-app.post('/api/users/import', requireAdmin, upload.single('usersFile'), (req, res) => {
+app.post('/api/users/import', requireAdmin, handleUploadSingle('usersFile'), (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: '請選取要匯入的員工名單 Excel 檔案' });
+    }
+    const importExt = path.extname(req.file.originalname).toLowerCase();
+    if (!['.xlsx', '.xls', '.csv'].includes(importExt)) {
+      return res.status(400).json({ error: '員工名單匯入僅支援 .xlsx, .xls, .csv 格式' });
     }
 
     const workbook = xlsx.read(req.file.buffer, { type: 'buffer' });
@@ -534,7 +604,7 @@ app.post('/api/users/import', requireAdmin, upload.single('usersFile'), (req, re
     let nCol = headers.findIndex((h) => /姓名|名稱|name|部門/i.test(h));
     let rCol = headers.findIndex((h) => /角色|權限|role/i.test(h));
 
-    // 若未精確匹配表頭，使用預設前四欄順序
+    // 若未精確匹配表頭，使用預設前四欄順序 (帳號、密碼、姓名、角色)
     if (uCol === -1) uCol = 0;
     if (pCol === -1) pCol = 1;
     if (nCol === -1) nCol = 2;
@@ -553,6 +623,7 @@ app.post('/api/users/import', requireAdmin, upload.single('usersFile'), (req, re
       const roleRaw = String(row[rCol] || '').trim().toLowerCase();
       const role = /admin|管理/i.test(roleRaw) ? 'admin' : 'viewer';
 
+      // 檢查帳號或密碼是否空白
       if (!username || !password) {
         skippedCount++;
         continue;
@@ -562,11 +633,13 @@ app.post('/api/users/import', requireAdmin, upload.single('usersFile'), (req, re
       const passwordHash = bcrypt.hashSync(password, 10);
 
       if (existingIndex !== -1) {
+        // 更新現有帳號密碼與姓名
         db.users[existingIndex].passwordHash = passwordHash;
         db.users[existingIndex].displayName = displayName;
         db.users[existingIndex].role = role;
         updatedCount++;
       } else {
+        // 新增帳號
         db.users.push({
           username: username,
           passwordHash: passwordHash,
@@ -599,19 +672,23 @@ app.delete('/api/users/:username', requireAdmin, (req, res) => {
   if (targetUsername === req.currentUser.username) {
     return res.status(400).json({ error: '無法刪除自己正在登入的帳號' });
   }
+
   const db = loadDatabase();
   const initialLength = db.users.length;
   db.users = db.users.filter((u) => u.username !== targetUsername);
+
   if (db.users.length === initialLength) {
     return res.status(404).json({ error: '找不到該帳號' });
   }
+
   saveDatabase(db);
   res.json({ message: '帳號已成功刪除' });
 });
+
 // Start server
 app.listen(PORT, () => {
   console.log(`====================================================`);
-  console.log(` 🚀 防外洩 Excel 浮水印系統已啟動！`);
+  console.log(` 🚀 防外洩 Excel / PDF 浮水印系統已啟動！`);
   console.log(` 網址: http://localhost:${PORT}`);
   console.log(` 預設管理員: admin / 密碼: admin123`);
   console.log(` 預設員工: employee01 / 密碼: pass123`);

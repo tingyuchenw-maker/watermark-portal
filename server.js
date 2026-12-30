@@ -78,8 +78,8 @@ function loadDatabase() {
         {
           username: 'employee01',
           passwordHash: bcrypt.hashSync('pass123', 10),
-          displayName: '張小明 (業務部)',
-          role: 'viewer',
+          displayName: '張小明 (業務代表)',
+          role: 'sales',
           createdAt: new Date().toISOString(),
         },
       ],
@@ -124,16 +124,74 @@ function saveDatabase(data) {
   fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), 'utf-8');
 }
 
+// 角色權限標準化工具 (admin: 管理員, manager: 所主管, sales: 業務代表)
+const VALID_ROLES = ['admin', 'manager', 'sales'];
+
+function normalizeRole(role) {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'admin' || /管理員|admin/.test(r)) return 'admin';
+  if (r === 'manager' || /所主管|主管|manager/.test(r)) return 'manager';
+  return 'sales'; // 含 'sales'、'業務代表'、舊版 'viewer'、'一般員工'
+}
+
+function parseAllowedRoles(raw) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim() !== '') {
+    try {
+      const parsed = JSON.parse(raw);
+      list = Array.isArray(parsed) ? parsed : raw.split(',');
+    } catch (e) {
+      list = raw.split(',');
+    }
+  }
+  const normalized = new Set(
+    list
+      .map((item) => String(item || '').trim())
+      .filter(Boolean)
+      .map(normalizeRole)
+  );
+  // 若未勾選任何有效權限，預設全員可看；若有勾選，管理員一律保有檢視權限
+  if (normalized.size === 0) {
+    return [...VALID_ROLES];
+  }
+  normalized.add('admin');
+  return VALID_ROLES.filter((r) => normalized.has(r));
+}
+
+function getFileAllowedRoles(file) {
+  if (!file || !Array.isArray(file.allowedRoles) || file.allowedRoles.length === 0) {
+    return [...VALID_ROLES]; // 舊檔案相容：預設全員可檢視
+  }
+  const normalized = new Set(file.allowedRoles.map(normalizeRole));
+  normalized.add('admin');
+  return VALID_ROLES.filter((r) => normalized.has(r));
+}
+
+function canUserViewFile(user, file) {
+  if (!user || !file) return false;
+  const userRole = normalizeRole(user.role);
+  if (userRole === 'admin') return true;
+  return getFileAllowedRoles(file).includes(userRole);
+}
+
 // 支援 Session 與 Token 雙重身分驗證 (解決雲端代理與跨域 Cookie 遺失問題)
 function getRequestUser(req) {
   if (req.session && req.session.user) {
-    return req.session.user;
+    return {
+      ...req.session.user,
+      role: normalizeRole(req.session.user.role),
+    };
   }
   const token = req.headers['x-auth-token'] || (req.headers['authorization'] ? req.headers['authorization'].replace('Bearer ', '').trim() : null);
   if (token) {
     const db = loadDatabase();
     if (db.tokens && db.tokens[token]) {
-      return db.tokens[token];
+      return {
+        ...db.tokens[token],
+        role: normalizeRole(db.tokens[token].role),
+      };
     }
   }
   return null;
@@ -154,7 +212,7 @@ function requireAdmin(req, res, next) {
   if (!user) {
     return res.status(401).json({ error: '請先登入帳號' });
   }
-  if (user.role !== 'admin') {
+  if (normalizeRole(user.role) !== 'admin') {
     return res.status(403).json({ error: '權限不足：需要管理員權限' });
   }
   req.currentUser = user;
@@ -208,7 +266,7 @@ app.post('/api/login', (req, res) => {
   const sessionUser = {
     username: targetUser.username,
     displayName: targetUser.displayName,
-    role: targetUser.role,
+    role: normalizeRole(targetUser.role),
   };
 
   // 生成持久化 Token 並儲存
@@ -247,15 +305,17 @@ app.post('/api/logout', (req, res) => {
   });
 });
 
-// 4. Get All Files List (Metadata only, for selector and management)
+// 4. Get All Files List (依登入者角色權限過濾清單)
 app.get('/api/files', requireAuth, (req, res) => {
   const db = loadDatabase();
-  const fileSummaries = (db.files || []).map((f) => ({
+  const visibleFiles = (db.files || []).filter((f) => canUserViewFile(req.currentUser, f));
+  const fileSummaries = visibleFiles.map((f) => ({
     id: f.id,
     fileName: f.fileName,
     fileType: f.fileType || 'excel',
     fileSize: f.fileSize || 0,
     category: f.category || '條件與階段',
+    allowedRoles: getFileAllowedRoles(f),
     uploadedAt: f.uploadedAt,
     uploadedBy: f.uploadedBy,
     sheetName: f.sheetName,
@@ -271,7 +331,10 @@ app.get('/api/files/:id', requireAuth, (req, res) => {
   if (!file) {
     return res.status(404).json({ error: '找不到指定的檔案' });
   }
-  res.json({ file });
+  if (!canUserViewFile(req.currentUser, file)) {
+    return res.status(403).json({ error: '權限不足：您沒有檢視此檔案的權限' });
+  }
+  res.json({ file: { ...file, allowedRoles: getFileAllowedRoles(file) } });
 });
 
 // 5b. Stream PDF binary securely for authenticated PDF.js rendering (no attachment download)
@@ -280,6 +343,9 @@ app.get('/api/files/:id/pdf', requireAuth, (req, res) => {
   const file = (db.files || []).find((f) => f.id === req.params.id);
   if (!file || file.fileType !== 'pdf') {
     return res.status(404).json({ error: '找不到指定的 PDF 檔案' });
+  }
+  if (!canUserViewFile(req.currentUser, file)) {
+    return res.status(403).json({ error: '權限不足：您沒有檢視此 PDF 文件的權限' });
   }
 
   const safeFileName = path.basename(file.pdfFileName || `${file.id}.pdf`);
@@ -298,13 +364,14 @@ app.get('/api/files/:id/pdf', requireAuth, (req, res) => {
 // 6. Backward compatible table data
 app.get('/api/data', requireAuth, (req, res) => {
   const db = loadDatabase();
-  if (db.files && db.files.length > 0) {
-    return res.json({ table: db.files[0] });
+  const accessibleFiles = (db.files || []).filter((f) => canUserViewFile(req.currentUser, f));
+  if (accessibleFiles.length > 0) {
+    return res.json({ table: accessibleFiles[0] });
   }
-  if (!db.currentTable) {
-    return res.json({ table: null });
+  if (db.currentTable && canUserViewFile(req.currentUser, db.currentTable)) {
+    return res.json({ table: db.currentTable });
   }
-  res.json({ table: db.currentTable });
+  return res.json({ table: null });
 });
 
 // Wrapper to return clean JSON errors from multer
@@ -339,10 +406,11 @@ app.post('/api/upload', requireAdmin, handleUploadSingle('excelFile'), (req, res
       originalName = req.file.originalname;
     }
 
-    // 取得大分類 (條件與階段 或 實績表) 與 自訂標題
+    // 取得大分類 (條件與階段 或 實績表)、自訂標題與查看權限
     const rawCategory = (req.body && req.body.category ? req.body.category : '').trim();
     const category = ['條件與階段', '實績表'].includes(rawCategory) ? rawCategory : '條件與階段';
     const customTitle = (req.body && req.body.customTitle ? req.body.customTitle : '').trim();
+    const allowedRoles = parseAllowedRoles(req.body ? req.body.allowedRoles : null);
     const finalFileName = customTitle || originalName;
 
     const ext = path.extname(originalName).toLowerCase();
@@ -370,6 +438,7 @@ app.post('/api/upload', requireAdmin, handleUploadSingle('excelFile'), (req, res
         pdfFileName: pdfFileName,
         fileSize: req.file.size,
         category: category,
+        allowedRoles: allowedRoles,
         uploadedAt: new Date().toISOString(),
         uploadedBy: req.currentUser.displayName || req.currentUser.username,
         sheetName: 'PDF 文件',
@@ -419,6 +488,7 @@ app.post('/api/upload', requireAdmin, handleUploadSingle('excelFile'), (req, res
       fileType: 'excel',
       fileSize: req.file.size,
       category: category,
+      allowedRoles: allowedRoles,
       uploadedAt: new Date().toISOString(),
       uploadedBy: req.currentUser.displayName || req.currentUser.username,
       sheetName: firstSheetName,
@@ -481,17 +551,17 @@ app.get('/api/template/:type', (req, res) => {
 
   // 1. 員工帳號批次匯入範本
   if (type === 'users') {
-    const headers = ['員工帳號 (必填)', '登入密碼 (必填)', '員工姓名與部門 (選填)', '角色權限 (選填: 一般員工 / 系統管理員)'];
+    const headers = ['員工帳號 (必填)', '登入密碼 (必填)', '員工姓名與部門 (選填)', '角色權限 (選填: 管理員 / 所主管 / 業務代表)'];
     const sampleRows = [
-      ['emp001', 'Pass1234!', '王大明 (業務一部)', '一般員工'],
-      ['emp002', 'Pass1234!', '李美麗 (業務二部)', '一般員工'],
-      ['emp003', 'Pass1234!', '陳建國 (業務一部)', '一般員工'],
-      ['emp004', 'Pass1234!', '林志祥 (人資部)', '一般員工'],
-      ['manager01', 'Admin888!', '張協理 (營運管理部)', '系統管理員'],
+      ['sales001', 'Pass1234!', '王大明 (業務一部)', '業務代表'],
+      ['sales002', 'Pass1234!', '李美麗 (業務二部)', '業務代表'],
+      ['mgr001', 'Pass1234!', '陳建國 (營業所)', '所主管'],
+      ['mgr002', 'Pass1234!', '林志祥 (營業所)', '所主管'],
+      ['admin01', 'Admin888!', '張協理 (營運管理部)', '管理員'],
     ];
     const ws = xlsx.utils.aoa_to_sheet([headers, ...sampleRows]);
     // 設定欄寬方便閱讀
-    ws['!cols'] = [{ wch: 18 }, { wch: 16 }, { wch: 24 }, { wch: 32 }];
+    ws['!cols'] = [{ wch: 18 }, { wch: 16 }, { wch: 24 }, { wch: 38 }];
     const wb = xlsx.utils.book_new();
     xlsx.utils.book_append_sheet(wb, ws, '員工帳號名單');
 
@@ -539,7 +609,7 @@ app.get('/api/users', requireAdmin, (req, res) => {
   const safeUsers = db.users.map(({ username, displayName, role, createdAt }) => ({
     username,
     displayName,
-    role,
+    role: normalizeRole(role),
     createdAt,
   }));
   res.json({ users: safeUsers });
@@ -561,7 +631,7 @@ app.post('/api/users', requireAdmin, (req, res) => {
     username: username.trim(),
     passwordHash: bcrypt.hashSync(password, 10),
     displayName: (displayName || username).trim(),
-    role: role === 'admin' ? 'admin' : 'viewer',
+    role: normalizeRole(role),
     createdAt: new Date().toISOString(),
   };
 
@@ -620,8 +690,8 @@ app.post('/api/users/import', requireAdmin, handleUploadSingle('usersFile'), (re
       const username = String(row[uCol] || '').trim();
       const password = String(row[pCol] || '').trim();
       const displayName = String(row[nCol] || '').trim() || username;
-      const roleRaw = String(row[rCol] || '').trim().toLowerCase();
-      const role = /admin|管理/i.test(roleRaw) ? 'admin' : 'viewer';
+      const roleRaw = String(row[rCol] || '').trim();
+      const role = normalizeRole(roleRaw);
 
       // 檢查帳號或密碼是否空白
       if (!username || !password) {
@@ -688,9 +758,9 @@ app.delete('/api/users/:username', requireAdmin, (req, res) => {
 // Start server
 app.listen(PORT, () => {
   console.log(`====================================================`);
-  console.log(` 🚀 防外洩 Excel / PDF 浮水印系統已啟動！`);
+  console.log(` 🚀 車輛條件與實績查詢(機密) 系統已啟動！`);
   console.log(` 網址: http://localhost:${PORT}`);
   console.log(` 預設管理員: admin / 密碼: admin123`);
-  console.log(` 預設員工: employee01 / 密碼: pass123`);
+  console.log(` 預設業務代表: employee01 / 密碼: pass123`);
   console.log(`====================================================`);
 });

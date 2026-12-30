@@ -1,5 +1,5 @@
 // ==========================================
-// 內部機密資料檢視系統 - 前端核心腳本
+// 車輛條件與實績查詢(機密) - 前端核心腳本
 // ==========================================
 
 let currentUser = null;
@@ -186,17 +186,37 @@ function showLogin() {
   appContainer.classList.add('hidden');
 }
 
+// 角色名稱與樣式輔助函式 (admin: 管理員, manager: 所主管, sales: 業務代表)
+const ROLE_META = {
+  admin: { label: '管理員', badgeClass: 'bg-purple-100 text-purple-700' },
+  manager: { label: '所主管', badgeClass: 'bg-blue-100 text-blue-700' },
+  sales: { label: '業務代表', badgeClass: 'bg-slate-200 text-slate-700' },
+};
+
+function normalizeRole(role) {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'admin' || /管理員|admin/.test(r)) return 'admin';
+  if (r === 'manager' || /所主管|主管|manager/.test(r)) return 'manager';
+  return 'sales';
+}
+
+function getRoleMeta(role) {
+  return ROLE_META[normalizeRole(role)] || ROLE_META.sales;
+}
+
 function showApp() {
   loginContainer.classList.add('hidden');
   appContainer.classList.remove('hidden');
 
+  const roleKey = normalizeRole(currentUser.role);
+  const roleMeta = getRoleMeta(roleKey);
   userDisplayName.textContent = currentUser.displayName || currentUser.username;
-  userRoleBadge.textContent = currentUser.role === 'admin' ? '管理員' : '一般員工';
-  if (currentUser.role === 'admin') {
-    userRoleBadge.className = 'ml-1 px-1.5 py-0.5 rounded text-[10px] bg-purple-100 text-purple-700 font-semibold';
+  userRoleBadge.textContent = roleMeta.label;
+  userRoleBadge.className = `ml-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${roleMeta.badgeClass}`;
+
+  if (roleKey === 'admin') {
     adminNav.classList.remove('hidden');
   } else {
-    userRoleBadge.className = 'ml-1 px-1.5 py-0.5 rounded text-[10px] bg-slate-200 text-slate-700 font-semibold';
     adminNav.classList.add('hidden');
   }
 
@@ -206,7 +226,7 @@ function showApp() {
   // 載入可用檔案清單與表格資料
   loadAvailableFiles();
 
-  if (currentUser.role === 'admin') {
+  if (roleKey === 'admin') {
     loadUsersList();
     loadAdminFileList();
   }
@@ -338,50 +358,6 @@ function showPdfViewMode() {
   if (pdfBox) pdfBox.classList.remove('hidden');
 }
 
-// 直接將動態身分浮水印繪製進 PDF 單頁 Canvas 像素內 (雙重防護：即使移除 DOM 覆蓋層仍保留浮水印)
-function bakeWatermarkOntoCanvas(ctx, cssWidth, cssHeight, outputScale, user, ip) {
-  if (!user) return;
-  const now = new Date();
-  const timeString = now.getFullYear() + '-' +
-    String(now.getMonth() + 1).padStart(2, '0') + '-' +
-    String(now.getDate()).padStart(2, '0') + ' ' +
-    String(now.getHours()).padStart(2, '0') + ':' +
-    String(now.getMinutes()).padStart(2, '0') + ':' +
-    String(now.getSeconds()).padStart(2, '0');
-
-  const line1 = `${user.displayName || user.username} (${user.username})`;
-  const line2 = `IP: ${ip} | ${timeString}`;
-  const line3 = '機密文件 嚴禁截圖與外洩';
-
-  ctx.save();
-  ctx.setTransform(outputScale, 0, 0, outputScale, 0, 0);
-
-  const stepX = 280;
-  const stepY = 190;
-  for (let y = 60; y < cssHeight + stepY; y += stepY) {
-    for (let x = 60; x < cssWidth + stepX; x += stepX) {
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate((-28 * Math.PI) / 180);
-      ctx.textAlign = 'center';
-
-      ctx.font = 'bold 13px sans-serif';
-      ctx.fillStyle = 'rgba(71, 85, 105, 0.13)';
-      ctx.fillText(line1, 0, -10);
-
-      ctx.font = '11px sans-serif';
-      ctx.fillStyle = 'rgba(71, 85, 105, 0.11)';
-      ctx.fillText(line2, 0, 8);
-
-      ctx.font = 'italic 10px sans-serif';
-      ctx.fillStyle = 'rgba(225, 29, 72, 0.11)';
-      ctx.fillText(line3, 0, 24);
-      ctx.restore();
-    }
-  }
-  ctx.restore();
-}
-
 async function computeFitWidthScale(pdf) {
   const viewer = document.getElementById('pdf-pages-viewer');
   const firstPage = await pdf.getPage(1);
@@ -445,9 +421,6 @@ async function renderAllPdfPages(seq) {
     }).promise;
 
     if (seq !== pdfRenderSeq) return;
-
-    // 將浮水印直接壓印至該頁 Canvas 上
-    bakeWatermarkOntoCanvas(ctx, viewport.width, viewport.height, outputScale, currentUser, currentClientIp);
   }
 }
 
@@ -463,7 +436,7 @@ async function loadAndRenderPdf(fileId) {
   if (viewer) viewer.innerHTML = '';
   if (statusBox) {
     statusBox.classList.remove('hidden');
-    statusBox.innerHTML = '<i class="ph ph-spinner animate-spin text-3xl text-rose-500 mb-2 inline-block"></i><div>正在載入 PDF 並套用動態身分浮水印...</div>';
+    statusBox.innerHTML = '<i class="ph ph-spinner animate-spin text-3xl text-rose-500 mb-2 inline-block"></i><div>正在載入 PDF 文件...</div>';
   }
 
   if (!window.pdfjsLib) {
@@ -642,6 +615,10 @@ async function loadFileById(fileId) {
   try {
     const res = await authFetch('/api/files/' + encodeURIComponent(fileId));
     const data = await res.json();
+    if (!res.ok) {
+      alert('❌ ' + (data.error || '無法載入檔案'));
+      return;
+    }
     if (data.file) {
       fullTableData = data.file;
       currentSortColumn = -1;
@@ -1149,11 +1126,17 @@ uploadForm.addEventListener('submit', async (e) => {
 
   const categoryRadio = document.querySelector('input[name="upload-category"]:checked');
   const customTitleInput = document.getElementById('upload-custom-title');
+  const roleCheckboxes = document.querySelectorAll('input[name="upload-allowed-roles"]:checked');
+  const allowedRoles = Array.from(roleCheckboxes).map((cb) => cb.value);
+  if (!allowedRoles.includes('admin')) {
+    allowedRoles.unshift('admin');
+  }
 
   const formData = new FormData();
   formData.append('excelFile', fileInput.files[0]);
   formData.append('category', categoryRadio ? categoryRadio.value : '條件與階段');
   formData.append('customTitle', customTitleInput ? customTitleInput.value.trim() : '');
+  formData.append('allowedRoles', JSON.stringify(allowedRoles));
 
   btnUploadSubmit.disabled = true;
   btnUploadSubmit.innerHTML = '<i class="ph ph-spinner animate-spin"></i><span>檔案上傳處理中...</span>';
@@ -1172,6 +1155,9 @@ uploadForm.addEventListener('submit', async (e) => {
         : '✅ Excel 表格上傳並解析成功！已依分類加入檔案清單。');
       fileInput.value = '';
       if (customTitleInput) customTitleInput.value = '';
+      document.querySelectorAll('input[name="upload-allowed-roles"]').forEach((cb) => {
+        cb.checked = true;
+      });
       updateFileDisplay();
 
       const newFileId = result.file ? result.file.id : (result.table ? result.table.id : null);
@@ -1210,7 +1196,7 @@ async function loadAdminFileList() {
 
     if (!data.files || data.files.length === 0) {
       if (countBadge) countBadge.textContent = '共 0 個檔案';
-      if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="py-6 text-center text-slate-400">目前尚無已上傳的檔案</td></tr>';
+      if (tbody) tbody.innerHTML = '<tr><td colspan="8" class="py-6 text-center text-slate-400">目前尚無已上傳的檔案</td></tr>';
       return;
     }
 
@@ -1231,6 +1217,14 @@ async function loadAdminFileList() {
         ? `<span class="px-2 py-0.5 rounded text-xs font-semibold bg-rose-50 text-rose-700">${f.fileSize ? formatFileSize(f.fileSize) : 'PDF'}</span>`
         : `<span class="px-2 py-0.5 rounded text-xs font-semibold bg-indigo-50 text-indigo-700">${f.totalRows} 筆</span>`;
 
+      const allowedRoles = Array.isArray(f.allowedRoles) && f.allowedRoles.length > 0
+        ? f.allowedRoles.map(normalizeRole)
+        : ['admin', 'manager', 'sales'];
+      const permBadgesHtml = [...new Set(allowedRoles)].map((r) => {
+        const meta = getRoleMeta(r);
+        return `<span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${meta.badgeClass}">${meta.label}</span>`;
+      }).join(' ');
+
       html += `
         <tr class="hover:bg-slate-50 transition">
           <td class="py-3 px-4 font-semibold text-slate-800">
@@ -1240,6 +1234,7 @@ async function loadAdminFileList() {
             </div>
           </td>
           <td class="py-3 px-4">${catBadge}</td>
+          <td class="py-3 px-4 whitespace-nowrap space-x-1">${permBadgesHtml}</td>
           <td class="py-3 px-4 text-xs text-slate-500">${escapeHtml(f.sheetName || (isPdf ? 'PDF 文件' : 'Sheet1'))}</td>
           <td class="py-3 px-4">${countBadgeHtml}</td>
           <td class="py-3 px-4 text-xs text-slate-600">${escapeHtml(f.uploadedBy || '管理員')}</td>
@@ -1313,10 +1308,8 @@ async function loadUsersList() {
           <td class="py-3 px-4 font-mono font-medium text-slate-800">${escapeHtml(u.username)}</td>
           <td class="py-3 px-4">${escapeHtml(u.displayName)}</td>
           <td class="py-3 px-4">
-            <span class="px-2 py-0.5 rounded text-xs font-semibold ${
-              u.role === 'admin' ? 'bg-purple-100 text-purple-700' : 'bg-slate-100 text-slate-700'
-            }">
-              ${u.role === 'admin' ? '系統管理員' : '一般員工'}
+            <span class="px-2 py-0.5 rounded text-xs font-semibold ${getRoleMeta(u.role).badgeClass}">
+              ${getRoleMeta(u.role).label}
             </span>
           </td>
           <td class="py-3 px-4 text-xs text-slate-400">${createdDate}</td>

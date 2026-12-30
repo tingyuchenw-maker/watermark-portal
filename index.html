@@ -128,13 +128,13 @@
               class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition bg-slate-50 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 border border-slate-200">
               <i class="ph ph-tree-structure inline mr-1 text-sm text-emerald-600"></i>條件與階段
             </button>
-            <button type="button" onclick="switchCategory('實績表')" id="tab-cat-performance"
-              class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition bg-slate-50 text-slate-600 hover:bg-amber-50 hover:text-amber-700 border border-slate-200">
-              <i class="ph ph-chart-line-up inline mr-1 text-sm text-amber-600"></i>實績表
-            </button>
             <button type="button" onclick="switchCategory('獎勵案')" id="tab-cat-rewards"
               class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition bg-slate-50 text-slate-600 hover:bg-purple-50 hover:text-purple-700 border border-slate-200">
               <i class="ph ph-trophy inline mr-1 text-sm text-purple-600"></i>獎勵案
+            </button>
+            <button type="button" onclick="switchCategory('實績表')" id="tab-cat-performance"
+              class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition bg-slate-50 text-slate-600 hover:bg-amber-50 hover:text-amber-700 border border-slate-200">
+              <i class="ph ph-chart-line-up inline mr-1 text-sm text-amber-600"></i>實績表
             </button>
           </div>
 
@@ -329,6 +329,13 @@
                     <div>
                       <span class="text-xs font-bold text-slate-800 block">條件與階段</span>
                       <span class="text-[10px] text-slate-400">各階段規則與加碼條件</span>
+                      </div>
+                  </label>
+                  <label class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-300 hover:border-purple-500 cursor-pointer bg-white transition has-[:checked]:border-purple-600 has-[:checked]:bg-purple-50/40">
+                    <input type="radio" name="upload-category" value="獎勵案" class="text-purple-600 focus:ring-purple-500">
+                    <div>
+                      <span class="text-xs font-bold text-slate-800 block">獎勵案</span>
+                      <span class="text-[10px] text-slate-400">所主管及業務代表獎勵</span>
                     </div>
                   </label>
                   <label class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-300 hover:border-amber-500 cursor-pointer bg-white transition has-[:checked]:border-amber-600 has-[:checked]:bg-amber-50/40">
@@ -336,13 +343,6 @@
                     <div>
                       <span class="text-xs font-bold text-slate-800 block">實績表</span>
                       <span class="text-[10px] text-slate-400">業績達成率與人員進度</span>
-                    </div>
-                  </label>
-                  <label class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-300 hover:border-purple-500 cursor-pointer bg-white transition has-[:checked]:border-purple-600 has-[:checked]:bg-purple-50/40">
-                    <input type="radio" name="upload-category" value="獎勵案" class="text-purple-600 focus:ring-purple-500">
-                    <div>
-                      <span class="text-xs font-bold text-slate-800 block">獎勵案</span>
-                      <span class="text-[10px] text-slate-400">所主管及業務代表獎勵</span>
                     </div>
                   </label>
                 </div>

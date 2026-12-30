@@ -536,15 +536,15 @@ const CATEGORY_META = {
     badgeClass: 'bg-emerald-100 text-emerald-800',
     tag: '【條件與階段】',
   },
-  '實績表': {
+  '獎勵案': {
     activeClass: 'bg-amber-600 text-white',
     badgeClass: 'bg-amber-100 text-amber-800',
-    tag: '【實績表】',
+    tag: '【獎勵案】',
   },
-  '獎勵案': {
+  '實績表': {
     activeClass: 'bg-purple-600 text-white',
     badgeClass: 'bg-purple-100 text-purple-800',
-    tag: '【獎勵案】',
+    tag: '【實績表】',
   },
 };
 
@@ -608,15 +608,15 @@ function renderMonthFilterOptions() {
   select.value = currentMonth;
 }
 
-// 切換大類別標籤 (全部檔案 / 條件與階段 / 實績表 / 獎勵案)
+// 切換大類別標籤 (全部檔案 / 條件與階段 / 獎勵案/ 實績表 )
 window.switchCategory = function (cat, preferredFileId = null) {
   currentCategory = cat;
 
   const tabAll = document.getElementById('tab-cat-all');
   const tabConditions = document.getElementById('tab-cat-conditions');
-  const tabPerformance = document.getElementById('tab-cat-performance');
   const tabRewards = document.getElementById('tab-cat-rewards');
-
+  const tabPerformance = document.getElementById('tab-cat-performance');
+  
   const defaultBtnClass = 'px-3.5 py-1.5 rounded-xl text-xs font-bold transition bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200';
   if (tabAll) tabAll.className = defaultBtnClass;
   if (tabConditions) tabConditions.className = defaultBtnClass;
@@ -627,10 +627,10 @@ window.switchCategory = function (cat, preferredFileId = null) {
     tabAll.className = 'px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm bg-indigo-600 text-white';
   } else if (cat === '條件與階段' && tabConditions) {
     tabConditions.className = `px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm ${getCategoryMeta('條件與階段').activeClass}`;
-  } else if (cat === '實績表' && tabPerformance) {
-    tabPerformance.className = `px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm ${getCategoryMeta('實績表').activeClass}`;
   } else if (cat === '獎勵案' && tabRewards) {
     tabRewards.className = `px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm ${getCategoryMeta('獎勵案').activeClass}`;
+  } else if (cat === '實績表' && tabPerformance) {
+    tabPerformance.className = `px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm ${getCategoryMeta('實績表').activeClass}`;
   }
 
   renderFileSelector(preferredFileId);

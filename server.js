@@ -407,8 +407,8 @@ app.post('/api/upload', requireAdmin, handleUploadSingle('excelFile'), (req, res
       originalName = req.file.originalname;
     }
 
-    // 取得大分類 (條件與階段 / 實績表 / 獎勵案)、所屬月份、自訂標題與查看權限
-    const VALID_CATEGORIES = ['條件與階段', '實績表', '獎勵案'];
+    // 取得大分類 (條件與階段/ 獎勵案 / 實績表 )、所屬月份、自訂標題與查看權限
+    const VALID_CATEGORIES = ['條件與階段', '獎勵案', '實績表'];
     const rawCategory = (req.body && req.body.category ? req.body.category : '').trim();
     const category = VALID_CATEGORIES.includes(rawCategory) ? rawCategory : '條件與階段';
     const rawMonth = (req.body && req.body.fileMonth ? req.body.fileMonth : '').trim();
